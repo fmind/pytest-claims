@@ -19,7 +19,6 @@ concurrency:
 env:
   MISE_LOCKED: "1"
   UV_LOCKED: "1"
-  UV_MALWARE_CHECK: "1"
 jobs:
   gate:
     name: Canonical gate
@@ -34,6 +33,10 @@ jobs:
           persist-credentials: false # no step pushes back to the repository
       - name: Set up mise tools
         uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+      - name: Sync locked environment
+        env:
+          UV_MALWARE_CHECK: "1"
+        run: uv sync --all-groups --locked
       - name: Run canonical gate
         run: mise run all
       - name: Verify no changes
@@ -57,4 +60,55 @@ jobs:
       - name: Run full suite and claims check on Python 3.12
         env:
           TZ: UTC
+          UV_MALWARE_CHECK: "1"
         run: uv run --locked --python 3.12 pytest --claims-check
+  macos:
+    # Exercise macOS symlinked temp roots, case-insensitive paths, and macOS lockfile pins.
+    name: Test on macOS
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up mise tools
+        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+      - name: Sync locked environment
+        env:
+          UV_MALWARE_CHECK: "1"
+        run: uv sync --all-groups --locked
+      - name: Run full suite and claims check on macOS
+        run: mise run check:claims
+      - name: Verify no changes
+        run: git status --short && [ -z "$(git status --porcelain)" ]
+  windows:
+    # Exercise Windows path scrubbing, LF-only atomic writes, and O_NOFOLLOW fallback.
+    name: Test on Windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          require-checksums: true
+          enable-cache: false
+      - name: Sync locked environment
+        env:
+          UV_MALWARE_CHECK: "1"
+        run: uv sync --all-groups --locked
+      - name: Run full suite and claims check on Windows
+        env:
+          TZ: UTC
+        run: uv run --locked pytest --claims-check
+      - name: Verify no changes
+        run: git status --short && [ -z "$(git status --porcelain)" ]

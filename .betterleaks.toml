@@ -2,9 +2,10 @@
 [extend]
 useDefault = true
 
+# Used by `betterleaks dir .` only; never pass to `betterleaks git`.
+# Never skip `.env*` or `.cache/`.
 [[allowlists]]
 paths = [
-  '''^\.cache/''',
   '''^\.pytest_cache/''',
   '''^\.ruff_cache/''',
   '''^\.venv/''',

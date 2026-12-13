@@ -2,7 +2,7 @@
 # Docs: https://mise.jdx.dev/configuration.html
 
 # Fail early on a mise older than the one CI pins
-min_version = "2026.12.3"
+min_version = "2026.12.6"
 
 [settings]
 lockfile = true
@@ -14,9 +14,6 @@ task.run_auto_install = false
 
 [tool_config]
 locked = true
-
-[env]
-UV_MALWARE_CHECK = "1"
 
 [vars]
 uv = "uv run --locked"
@@ -33,7 +30,7 @@ uv = "0.13.13"
 [tasks.all]
 alias = "a"
 description = "Run unified tests with read-only claims check, static checks, build, and wheel smoke"
-run = [{ task = "check:claims" }, { task = "check" }, { task = "build" }, { task = "test:wheel" }]
+run = [{ task = "check:claims" }, { task = "check" }, { task = "test:wheel" }]
 
 [tasks.build]
 alias = "b"
@@ -74,6 +71,7 @@ run = [
 [tasks.install]
 alias = "i"
 description = "Sync the locked environment, refusing known malware, and install git hooks"
+env = { UV_MALWARE_CHECK = "1" }
 run = [
   "uv sync --all-groups --locked",
   "lefthook install",
@@ -98,10 +96,11 @@ run = "{{vars.uv}} pytest tests/claims --claims"
 [tasks."test:wheel"]
 description = "Verify the built wheel installs in isolation and registers the pytest plugin"
 depends = ["build"]
-env.UV_LOCKED = "0"
+env = { UV_LOCKED = "0", UV_MALWARE_CHECK = "1" }
 run = """uv run --isolated --no-project --no-build --with dist/*.whl -- python -c 'import subprocess, sys, pytest_claims; assert pytest_claims.schema_path().is_file(); out = subprocess.check_output([sys.executable, "-m", "pytest", "--help"], text=True); assert "--claims-preview" in out'"""
 
 [tasks.upgrade]
 alias = "u"
 description = "Upgrade dependencies to latest compatible versions, refusing known malware"
+env = { UV_MALWARE_CHECK = "1" }
 run = "uv sync --all-groups --upgrade"

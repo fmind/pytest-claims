@@ -10,17 +10,15 @@ pre-commit:
       stage_fixed: true
     - name: sort Python imports
       glob: "*.py"
-      run: uv run --no-sync ruff check --select=I --fix-only -- {staged_files}
+      run: uv run --locked --no-sync ruff check --select=I --fix-only -- {staged_files}
       stage_fixed: true
     - name: format Python
       glob: "*.py"
-      run: uv run --no-sync ruff format -- {staged_files}
+      run: uv run --locked --no-sync ruff format -- {staged_files}
       stage_fixed: true
     - name: check leaks (staged)
-      run: betterleaks git --staged --config .betterleaks.toml --redact=100 --verbose --no-banner
+      run: betterleaks git --staged --redact=100 --verbose --no-banner
 pre-push:
   jobs:
-    - name: run check
-      run: mise run check
-    - name: run tests and claims check
-      run: mise run check:claims
+    - name: run all
+      run: mise run all

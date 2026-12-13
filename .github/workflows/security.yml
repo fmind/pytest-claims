@@ -23,20 +23,24 @@ jobs:
       contents: read
     steps:
       - name: Checkout complete history
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up security tools
+        id: setup
         uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
         with:
           tools: uv betterleaks jactionlint shellcheck
           cache: false
       - name: Scan complete Git history
-        run: betterleaks git --config .betterleaks.toml --redact=100 --verbose --no-banner
+        run: betterleaks git --redact=100 --verbose --no-banner
       - name: Audit locked dependencies
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
         run: uv audit --locked
       - name: Audit workflows online
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: jactionlint --online=strict --strict-exit

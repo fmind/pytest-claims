@@ -97,6 +97,7 @@ pytest tests/claims/test_rbac.py -k test_rbac_admin --claims-preview
 pytest -m claims
 pytest -m "not claims"
 pytest --claims-check
+pytest -m "not integration" --claims-check  # skip non-claim integration tests while verifying all claims
 ```
 
 ### Generated Markdown
@@ -159,6 +160,8 @@ CLI flags override `pyproject.toml` defaults:
 | `--claims-dir=DIR`  | Output subdirectory inside the repo root (default `claims`).                              |
 | `--claims-root=DIR` | Test directory scoped as claims (default `tests/claims`).                                 |
 | `--claims-draft`    | Allow clean full runs with zero `implemented` claims for early all-`todo` repositories.   |
+
+**Monorepos and nested configs**: When running pytest with `-c subdir/pyproject.toml`, pytest anchors `rootpath` to `subdir/`. Pass `--rootdir=.` to write root-level `claims/`, or keep `claims/` inside the package directory. On Windows, add `* text=auto eol=lf` in `.gitattributes` so committed LF reports stay clean under `--claims-check`.
 
 ## JSON Schema
 

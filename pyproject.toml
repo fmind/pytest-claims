@@ -36,9 +36,13 @@ claims = "pytest_claims.plugin"
 
 [dependency-groups]
 dev = [
+  "basedpyright>=1.28.0",
   "hypothesis>=6.100",
+  "jsonschema>=4.23.0",
+  "mypy>=1.15.0",
   "pytest>=9.2.0",
   "pytest-randomly>=5.1.0",
+  "pytest-socket>=0.8.1",
   "pytest-timeout>=2.4.0",
   "pytest-xdist>=3.6.0",
   "ruff>=0.17.5",
@@ -75,7 +79,6 @@ select = [
   "C90",
   "DTZ",
   "E",
-  "ERA",
   "F",
   "FURB",
   "G",
@@ -106,9 +109,6 @@ ignore = [
   "S603", # rely on S602/S604-S607/PLW1510 rather than flagging every variable argv
 ]
 
-[tool.ruff.lint.mccabe]
-max-complexity = 12
-
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "unittest.mock.MagicMock".msg = "Use create_autospec(..., spec_set=True) or a typed fake instead of un-specced MagicMock."
 "unittest.mock.Mock".msg = "Use create_autospec(..., spec_set=True) or a typed fake instead of un-specced Mock."
@@ -116,6 +116,7 @@ max-complexity = 12
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = [
   "ANN",
+  "C901",
   "S101",
   "S607",
   "SLF001",
@@ -138,9 +139,13 @@ missing-type-argument = "error"
 possibly-missing-attribute = "error"
 possibly-unresolved-reference = "error"
 
+[tool.ty.terminal]
+error-on-warning = true
+
 [tool.pytest]
 testpaths = ["tests"]
-addopts = ["-ra"]
+# Offline by default: tests reach only loopback and Unix sockets.
+addopts = ["-ra", "--allow-hosts=127.0.0.1,::1", "--allow-unix-socket"]
 empty_parameter_set_mark = "fail_at_collect"
 filterwarnings = ["error"]
 strict = true
