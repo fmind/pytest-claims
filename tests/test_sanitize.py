@@ -5,7 +5,6 @@ from __future__ import annotations
 import enum
 import json
 import math
-import os
 from pathlib import Path
 
 import pytest
@@ -122,7 +121,7 @@ def test_path_scrubber_scrubs_pytest_of_without_basetemp_and_windows_repr_paths(
 
 def test_strip_unsafe_unicode_removes_ansi_bidi_unicode_tags_and_lone_surrogates() -> None:
     # Includes ANSI color, BiDi RLO (U+202E), Arabic letter mark (U+061C), ZWSP, Tag chars, and lone surrogate (Cs).
-    surrogate = os.fsdecode(b"\xff")
+    surrogate = b"\xff".decode("utf-8", errors="surrogateescape")
     payload = f"safe\x1b[31m\u202e\u061c\u200b\U000e0041\U000e0042{surrogate}\u2028next\x00end"
     single = strip_unsafe_unicode(payload, multiline=False)
     multi = strip_unsafe_unicode(payload, multiline=True)
@@ -431,7 +430,7 @@ def test_write_claims_dir_preserves_unowned_prunes_stale_and_pre_encodes_utf8(tm
             }
         )
         + "\n",
-        "new.md": f"# Bad {os.fsdecode(b'\xff')}\n",
+        "new.md": f"# Bad {b'\xff'.decode('utf-8', errors='surrogateescape')}\n",
         "json/new.json": "{}\n",
     }
     with pytest.raises(UnicodeEncodeError):
@@ -491,9 +490,10 @@ def test_path_scrubber_walks_xdist_basetemp_ancestors(tmp_path: Path) -> None:
     repo.mkdir()
 
     scrubber = PathScrubber(rootpath=repo, cwd=repo, basetemp=worker_basetemp, tmpdir=tmp_root)
-    scrubbed = scrubber.scrub(f"{tmp_root}/pytest-of-bob/pytest-current/foo.txt")
+    scrubbed = scrubber.scrub((tmp_root / "pytest-of-bob" / "pytest-current" / "foo.txt").as_posix())
     assert "bob" not in scrubbed
     assert scrubbed == "<tmp>/pytest-current/foo.txt"
+    assert scrubber.scrub(str(worker_basetemp / "foo.txt")) == "<tmp>/foo.txt"
 
 
 def test_markdown_bypasses_fences_codespans_nested_comments_multiline_tags_and_table_pipes(tmp_path: Path) -> None:
@@ -637,7 +637,7 @@ def test_custom_basetemp_outside_tmpdir_does_not_corrupt_unrelated_paths(tmp_pat
     custom_base.mkdir(parents=True)
     sys_tmp.mkdir()
 
-    scrubber = PathScrubber(rootpath=repo, cwd=repo, basetemp=custom_base, tmpdir=sys_tmp)
+    scrubber = PathScrubber(rootpath=repo, cwd=repo, home=tmp_path / "home", basetemp=custom_base, tmpdir=sys_tmp)
     unrelated = f"{tmp_path}/custom_var/log/app.log"
     inside_base = f"{custom_base}/test_a/out.txt"
     assert scrubber.scrub(unrelated) == unrelated

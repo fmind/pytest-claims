@@ -1068,7 +1068,7 @@ class Score(float):
 @pytest.mark.parametrize("uid", [UserId(1), UserId(2), UserId(3), UserId(4)])
 def test_worker_case(uid: UserId) -> None:
     """Runs across xdist workers with numeric subclasses and lone surrogates."""
-    surrogate = os.fsdecode(b"\\xff")
+    surrogate = b"\\xff".decode("utf-8", errors="surrogateescape")
     with step(f"Process user_{uid} {surrogate}"):
         record(processed=uid, score=Score(1.5), note=f"ok{surrogate}")
     assert uid in {1, 2, 3, 4}

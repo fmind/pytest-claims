@@ -30,7 +30,8 @@ class SchemaVersionMismatchError(RuntimeError):
 
 def _reject_symlink_chain(root: Path, rel_parts: tuple[str, ...], *, option_name: str) -> None:
     current = root
-    for part in rel_parts:
+    last_idx = len(rel_parts) - 1
+    for idx, part in enumerate(rel_parts):
         current = current / part
         try:
             st = os.lstat(current)
@@ -41,6 +42,9 @@ def _reject_symlink_chain(root: Path, rel_parts: tuple[str, ...], *, option_name
             raise ValueError(msg) from exc
         if stat.S_ISLNK(st.st_mode):
             msg = f"{option_name} must not traverse symlink component: {current}"
+            raise ValueError(msg)
+        if idx < last_idx and not stat.S_ISDIR(st.st_mode):
+            msg = f"{option_name} traverses non-directory component: {current}"
             raise ValueError(msg)
 
 
