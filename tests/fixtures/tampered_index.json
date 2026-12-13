@@ -1,0 +1,10 @@
+{
+  "modules": [
+    {
+      "json": "../important.json",
+      "markdown": "../important.txt",
+      "slug": "../important"
+    }
+  ],
+  "schema_version": 1
+}

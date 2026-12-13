@@ -1,0 +1,248 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "claims_root",
+              "value": "tests/specs"
+            },
+            {
+              "key": "claims_dir",
+              "value": "docs/claims"
+            },
+            {
+              "key": "source_lines",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Confirm plain pytest respects configured claims_root without writing to disk"
+            },
+            {
+              "status": "passed",
+              "title": "Generate reports into configured directory with opt-in #L source lines"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-CONFIG",
+      "id_explicit": true,
+      "qualname": "test_pyproject_configuration_and_source_lines",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_reporting.py"
+      },
+      "status": "implemented",
+      "summary": "Ini options never activate report writing on plain `pytest` runs.",
+      "tags": [
+        "config",
+        "reporting"
+      ],
+      "title": "Custom `claims_root`, `claims_dir`, and opt-in `claims_source_lines` configure layouts in `pyproject.toml`"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified paired Markdown, JSON, and read-only drift detection"
+            },
+            {
+              "key": "schema_version",
+              "value": 1
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate claims reports for a project containing both claim and unit tests"
+            },
+            {
+              "status": "passed",
+              "title": "Verify read-only --claims-check passes when synced and fails with a diff when drifted"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-PAIRED",
+      "id_explicit": true,
+      "qualname": "test_paired_markdown_and_json_generation",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_reporting.py"
+      },
+      "status": "implemented",
+      "summary": "Each module under `tests/claims/` emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and\n`json/index.json`, and `--claims-check` detects drift without mutating disk.",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain unit tests"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "marker",
+              "value": "claims"
+            },
+            {
+              "key": "preview_writes",
+              "value": 0
+            },
+            {
+              "key": "formats",
+              "value": [
+                "markdown"
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Select only claims via pytest -m claims and preview Markdown without writing files"
+            },
+            {
+              "status": "passed",
+              "title": "Emit Markdown-only output when claims_formats omits json"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-PREVIEW",
+      "id_explicit": true,
+      "qualname": "test_marker_selection_preview_and_formats",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_reporting.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "`pytest -m claims`, `--claims-preview`, and `claims_formats` streamline local workflows without disk noise"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "pruned",
+              "value": "drop"
+            },
+            {
+              "key": "preserved",
+              "value": "NOTES.md"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate reports for both modules alongside a hand-written file"
+            },
+            {
+              "status": "passed",
+              "title": "Delete one test module and verify stale reports are pruned while NOTES.md stays intact"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-PRUNE",
+      "id_explicit": true,
+      "qualname": "test_stale_module_pruning_preserves_unowned_files",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_reporting.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "reporting",
+        "storage"
+      ],
+      "title": "Regenerating reports prunes removed modules while leaving hand-written files untouched"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "seeds_compared",
+              "value": 3
+            },
+            {
+              "key": "workers_compared",
+              "value": [
+                0,
+                2
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate reports sequentially under two random seeds"
+            },
+            {
+              "status": "passed",
+              "title": "Generate reports with 2 xdist workers and verify byte-for-byte parity with sequential output"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-DETERM",
+      "id_explicit": true,
+      "qualname": "TestDeterminism.test_deterministic_outputs",
+      "section": "Determinism & Parallel Runs",
+      "section_description": "Verify byte-identical output across execution orders and xdist workers.",
+      "source": {
+        "path": "tests/claims/test_reporting.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "determinism",
+        "reporting"
+      ],
+      "title": "Generated Markdown and JSON files are byte-identical across random seeds and sequential vs parallel xdist runs"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 5,
+    "skipped": 0,
+    "todo": 0,
+    "total": 5
+  },
+  "description": "Deterministic Markdown and JSON claim generation across layouts, seeds, and workers.",
+  "schema_version": 1,
+  "slug": "reporting",
+  "title": "Reporting"
+}

@@ -1,0 +1,102 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified zero leaks and positive placeholders across Markdown, JSON, and JUnit"
+            },
+            {
+              "key": "scrubbed_patterns",
+              "value": 8
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run a claim suite containing synthetic secrets, local paths, AI metrics, and hostile Unicode"
+            },
+            {
+              "status": "passed",
+              "title": "Verify zero leaks across Markdown, JSON, and worker user_properties"
+            },
+            {
+              "status": "passed",
+              "title": "Verify redacted placeholders, scrubbed paths, steps, and non-secret metrics render properly"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "PRIV-REDACT",
+      "id_explicit": true,
+      "qualname": "test_redaction_and_sanitization",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_privacy.py"
+      },
+      "status": "implemented",
+      "summary": "Redaction runs eagerly on test workers while preserving readable placeholders and non-secret AI metrics.",
+      "tags": [
+        "privacy",
+        "security"
+      ],
+      "title": "Secrets, local filesystem paths, HTML comments, and invisible Unicode never leak into reports or `user_properties`"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "multiline_pem_scrubbed",
+              "value": true
+            },
+            {
+              "key": "past_cap_harvested",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run failing claim with runtime PEM and past-cap secrets and verify zero leakage"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "PRIV-TRANSIENT",
+      "id_explicit": true,
+      "qualname": "test_transient_secret_scrubbing_across_errors_params_and_caps",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_privacy.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "privacy",
+        "security"
+      ],
+      "title": "Runtime secrets scrub multiline assertion errors, sibling params, top-level keys, and values past record caps"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
+  "schema_version": 1,
+  "slug": "privacy",
+  "title": "Privacy"
+}

@@ -1,0 +1,151 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "confinement",
+              "value": "verified"
+            },
+            {
+              "key": "symlink_rejected",
+              "value": true
+            },
+            {
+              "key": "tampered_index",
+              "value": "rejected"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Reject escaping and symlinked --claims-dir or --claims-root options"
+            },
+            {
+              "status": "passed",
+              "title": "Refuse overwriting a pre-existing unowned file matching a generated slug"
+            },
+            {
+              "status": "passed",
+              "title": "Fail closed on tampered json/index.json traversal without deleting repository files"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-CONFINE",
+      "id_explicit": true,
+      "qualname": "test_confinement_symlinks_unowned_files_and_tampered_index",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_security.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "security",
+        "storage"
+      ],
+      "title": "Output directories stay inside the repository, refuse symlinks and unowned overwrites, and reject tampered indexes"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "html_escaped",
+              "value": true
+            },
+            {
+              "key": "json_plain",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate reports and verify Markdown neutralization vs plain JSON preservation"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-MARKDOWN",
+      "id_explicit": true,
+      "qualname": "test_markdown_escaping_preserves_plain_json_and_benign_brackets",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_security.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "markdown",
+        "security"
+      ],
+      "title": "Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON and `dict[str, int]` stay clean"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "partial_write",
+              "value": "skipped"
+            },
+            {
+              "key": "partial_check",
+              "value": "failed"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate baseline reports for all claims"
+            },
+            {
+              "status": "passed",
+              "title": "Verify filtered -k run preserves reports under --claims and fails under --claims-check"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-PARTIAL",
+      "id_explicit": true,
+      "qualname": "test_partial_runs_never_write_and_fail_check_mode",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_security.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "cli",
+        "security"
+      ],
+      "title": "Filtered runs skip disk writes under `--claims` and fail closed under `--claims-check`"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 3,
+    "skipped": 0,
+    "todo": 0,
+    "total": 3
+  },
+  "description": "Repository confinement, tampered index rejection, Markdown safety, and partial-run guards.",
+  "schema_version": 1,
+  "slug": "security",
+  "title": "Security"
+}

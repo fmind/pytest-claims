@@ -1,0 +1,107 @@
+# :schema https://mise.jdx.dev/schema/mise.json
+# Docs: https://mise.jdx.dev/configuration.html
+
+# Fail early on a mise older than the one CI pins
+min_version = "2026.12.3"
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
+# 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
+minimum_release_age = "2d"
+task.quiet = true
+task.run_auto_install = false
+
+[tool_config]
+locked = true
+
+[env]
+UV_MALWARE_CHECK = "1"
+
+[vars]
+uv = "uv run --locked"
+
+[tools]
+betterleaks = "1.10.1"
+dprint = "0.66.1"
+jactionlint = "2.7.1"
+lefthook = "2.3.1"
+python = "3.15.2"
+shellcheck = "0.12.0"
+uv = "0.13.13"
+
+[tasks.all]
+alias = "a"
+description = "Run unified tests with read-only claims check, static checks, build, and wheel smoke"
+run = [{ task = "check:claims" }, { task = "check" }, { task = "build" }, { task = "test:wheel" }]
+
+[tasks.build]
+alias = "b"
+description = "Build the wheel and source distribution"
+sources = ["pyproject.toml", "README.md", "LICENSE", "src/**/*"]
+outputs = ["dist/*.whl", "dist/*.tar.gz"]
+run = "uv build --clear --no-sources"
+
+[tasks.check]
+alias = "c"
+description = "Run all static checks"
+output = "summary"
+run = [
+  "{{vars.uv}} ruff check",
+  "{{vars.uv}} ruff format --check",
+  "{{vars.uv}} ty check",
+  "uv lock --check",
+  "mise lock --check",
+  "dprint check",
+  "jactionlint --strict-exit",
+  "betterleaks dir . --config .betterleaks.toml --redact=100 --verbose --no-banner",
+]
+
+[tasks.clean]
+alias = "n"
+description = "Remove build artifacts and caches"
+run = "rm -rf .cache .pytest_cache .ruff_cache dist"
+
+[tasks.format]
+alias = "f"
+description = "Format Python sources, docs, and config files"
+run = [
+  "{{vars.uv}} ruff check --select=I --fix-only",
+  "{{vars.uv}} ruff format",
+  "dprint fmt --allow-no-files",
+]
+
+[tasks.install]
+alias = "i"
+description = "Sync the locked environment, refusing known malware, and install git hooks"
+run = [
+  "uv sync --all-groups --locked",
+  "lefthook install",
+]
+
+[tasks.test]
+alias = "t"
+description = "Run the full test suite (unit, pytester, and claims) without writing claims/"
+env.TZ = "UTC"
+run = "{{vars.uv}} pytest"
+
+[tasks."check:claims"]
+description = "Run the full test suite and verify claims/ matches without writing"
+env.TZ = "UTC"
+run = "{{vars.uv}} pytest --claims-check"
+
+[tasks.claims]
+description = "Run claims tests and regenerate claims/"
+env.TZ = "UTC"
+run = "{{vars.uv}} pytest tests/claims --claims"
+
+[tasks."test:wheel"]
+description = "Verify the built wheel installs and registers the pytest plugin offline"
+depends = ["build"]
+env.UV_LOCKED = "0"
+run = """uv run --isolated --no-project --offline --with dist/*.whl --with pytest -- python -c 'import subprocess, sys, pytest_claims; assert pytest_claims.schema_path().is_file(); out = subprocess.check_output([sys.executable, "-m", "pytest", "--help"], text=True); assert "--claims-preview" in out'"""
+
+[tasks.upgrade]
+alias = "u"
+description = "Upgrade dependencies to latest compatible versions, refusing known malware"
+run = "uv sync --all-groups --upgrade"

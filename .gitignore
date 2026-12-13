@@ -1,0 +1,9 @@
+# Docs: https://git-scm.com/docs/gitignore
+
+.cache/
+.env*
+.pytest_cache/
+.ruff_cache/
+.venv/
+__pycache__/
+dist/

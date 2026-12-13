@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+name: Security
+# Push CI scans only the working tree; this weekly scan audits full Git history,
+# locked dependencies, and workflows online.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+permissions: {}
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: security
+  cancel-in-progress: true
+jobs:
+  scan:
+    name: Full-history and dependency scan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout complete history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up security tools
+        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+        with:
+          tools: uv betterleaks jactionlint shellcheck
+          cache: false
+      - name: Scan complete Git history
+        run: betterleaks git --config .betterleaks.toml --redact=100 --verbose --no-banner
+      - name: Audit locked dependencies
+        run: uv audit --locked
+      - name: Audit workflows online
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: jactionlint --online=strict --strict-exit

@@ -1,0 +1,60 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # CD runs this gate on the tagged commit before publishing
+  workflow_dispatch:
+permissions: {}
+defaults:
+  run:
+    shell: bash
+concurrency:
+  # A literal prefix: when CD calls this workflow, github.workflow names the caller,
+  # and sharing its group would cancel or block the release run.
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+env:
+  MISE_LOCKED: "1"
+  UV_LOCKED: "1"
+  UV_MALWARE_CHECK: "1"
+jobs:
+  gate:
+    name: Canonical gate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no step pushes back to the repository
+      - name: Set up mise tools
+        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+      - name: Run canonical gate
+        run: mise run all
+      - name: Verify no changes
+        run: git status --short && [ -z "$(git status --porcelain)" ]
+  compat:
+    name: Python 3.12 compatibility
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+        with:
+          tools: uv
+          cache: false
+      - name: Run full suite and claims check on Python 3.12
+        env:
+          TZ: UTC
+        run: uv run --locked --python 3.12 pytest --claims-check

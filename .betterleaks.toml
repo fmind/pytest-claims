@@ -1,0 +1,13 @@
+# Docs: https://github.com/betterleaks/betterleaks/blob/v1.x/docs/config.md
+[extend]
+useDefault = true
+
+[[allowlists]]
+paths = [
+  '''^\.cache/''',
+  '''^\.pytest_cache/''',
+  '''^\.ruff_cache/''',
+  '''^\.venv/''',
+  '''^dist/''',
+  '''(?:^|/)__pycache__/''',
+]

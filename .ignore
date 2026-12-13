@@ -1,0 +1,5 @@
+# Docs: https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md#automatic-filtering
+
+# Low-value search targets for ripgrep/fd (never list Python sources).
+*.lock
+CHANGELOG.md

@@ -1,0 +1,327 @@
+"""Frozen data models for deterministic Markdown and JSON claim reports."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, cast
+
+SCHEMA_VERSION = 1
+SUPPORTED_OWNERSHIP_SCHEMA_VERSIONS: frozenset[int] = frozenset({1})
+
+OutputFormat = Literal["json", "markdown"]
+VALID_FORMATS: frozenset[str] = frozenset({"json", "markdown"})
+DEFAULT_FORMATS: tuple[OutputFormat, ...] = ("json", "markdown")
+
+DeclaredStatus = Literal["implemented", "todo", "skipped"]
+ClaimStatus = Literal["implemented", "todo", "skipped", "broken"]
+StepStatus = Literal["passed", "failed", "skipped"]
+
+DECLARED_STATUSES: frozenset[str] = frozenset({"implemented", "todo", "skipped"})
+STATUS_SEVERITY: dict[ClaimStatus, int] = {
+    "implemented": 0,
+    "skipped": 1,
+    "todo": 2,
+    "broken": 3,
+}
+
+type JsonScalar = bool | int | float | str | None
+type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
+
+
+def worst_status(statuses: Iterable[ClaimStatus]) -> ClaimStatus:
+    """Return the highest-severity claim status using broken > todo > skipped > implemented."""
+    result: ClaimStatus = "implemented"
+    for status in statuses:
+        if STATUS_SEVERITY[status] > STATUS_SEVERITY[result]:
+            result = status
+    return result
+
+
+@dataclass(frozen=True)
+class RecordEntry:
+    """One recorded dynamic note (*args) or key-value fact (**kwargs) inside a case."""
+
+    text: str | None = None
+    key: str | None = None
+    value: JsonValue = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to an execnet-safe and JSON-safe dictionary."""
+        if self.key is not None:
+            return {"key": self.key, "value": self.value}
+        return {"text": self.text or ""}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RecordEntry:
+        """Deserialize from a primitive mapping."""
+        if "key" in data and data["key"] is not None:
+            return cls(key=str(data["key"]), value=cast(JsonValue, data.get("value")))
+        return cls(text=str(data.get("text", "")))
+
+
+@dataclass(frozen=True)
+class StepRecord:
+    """One recorded execution step with optional nested child steps."""
+
+    title: str
+    status: StepStatus
+    children: tuple[StepRecord, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a primitive dictionary."""
+        payload: dict[str, Any] = {"status": self.status, "title": self.title}
+        if self.children:
+            payload["children"] = [child.to_dict() for child in self.children]
+        return payload
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StepRecord:
+        """Deserialize from a primitive mapping."""
+        raw_status = str(data.get("status", "failed"))
+        status: StepStatus = raw_status if raw_status in ("passed", "failed", "skipped") else "failed"
+        raw_children = data.get("children")
+        children = (
+            tuple(cls.from_dict(child) for child in raw_children if isinstance(child, Mapping))
+            if isinstance(raw_children, list)
+            else ()
+        )
+        return cls(title=str(data.get("title", "")), status=status, children=children)
+
+
+@dataclass(frozen=True)
+class SourceLocation:
+    """Repo-relative POSIX source file and optional 1-based line number."""
+
+    path: str
+    line: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to JSON representation."""
+        payload: dict[str, Any] = {"path": self.path}
+        if self.line is not None:
+            payload["line"] = self.line
+        return payload
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> SourceLocation | None:
+        """Deserialize from a primitive mapping."""
+        if not isinstance(data, Mapping) or not data.get("path"):
+            return None
+        raw_line = data.get("line")
+        line = int(raw_line) if isinstance(raw_line, int) and not isinstance(raw_line, bool) else None
+        return cls(path=str(data["path"]), line=line)
+
+
+@dataclass(frozen=True)
+class CaseRecord:
+    """One executed test instance under a claim (single run or one parametrized case)."""
+
+    params: tuple[tuple[str, JsonValue], ...]
+    status: ClaimStatus
+    steps: tuple[StepRecord, ...] = ()
+    records: tuple[RecordEntry, ...] = ()
+    reason: str | None = None
+
+    def canonical_params_key(self) -> str:
+        """Return a deterministic JSON sort key derived solely from scrubbed params."""
+        return json.dumps(dict(self.params), sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to JSON representation."""
+        return {
+            "params": dict(self.params),
+            "reason": self.reason,
+            "records": [entry.to_dict() for entry in self.records],
+            "status": self.status,
+            "steps": [step.to_dict() for step in self.steps],
+        }
+
+
+@dataclass(frozen=True)
+class ClaimRecord:
+    """One grouped claim entry combining authored metadata and runtime case evidence."""
+
+    id: str
+    title: str
+    summary: str
+    section: str | None
+    section_description: str
+    declared_status: DeclaredStatus
+    status: ClaimStatus
+    tags: tuple[str, ...]
+    source: SourceLocation | None
+    qualname: str
+    is_parametrized: bool
+    cases: tuple[CaseRecord, ...]
+    id_explicit: bool = False
+    omitted_cases: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to `json/<slug>.json` claim representation."""
+        payload: dict[str, Any] = {
+            "cases": [case.to_dict() for case in self.cases],
+            "declared_status": self.declared_status,
+            "id": self.id,
+            "id_explicit": self.id_explicit,
+            "qualname": self.qualname,
+            "section": self.section,
+            "source": self.source.to_dict() if self.source is not None else None,
+            "status": self.status,
+            "summary": self.summary,
+            "tags": list(self.tags),
+            "title": self.title,
+        }
+        if self.section_description:
+            payload["section_description"] = self.section_description
+        if self.omitted_cases > 0:
+            payload["omitted_cases"] = self.omitted_cases
+        return payload
+
+
+@dataclass(frozen=True)
+class StatusCounts:
+    """Aggregate claim counts across the 4-state outcome enum."""
+
+    total: int
+    implemented: int
+    todo: int
+    skipped: int
+    broken: int
+
+    @classmethod
+    def from_statuses(cls, statuses: Iterable[ClaimStatus]) -> StatusCounts:
+        """Compute counts from an iterable of claim outcomes."""
+        counts = {"implemented": 0, "todo": 0, "skipped": 0, "broken": 0}
+        for status in statuses:
+            counts[status] += 1
+        total = sum(counts.values())
+        return cls(
+            total=total,
+            implemented=counts["implemented"],
+            todo=counts["todo"],
+            skipped=counts["skipped"],
+            broken=counts["broken"],
+        )
+
+    def to_dict(self) -> dict[str, int]:
+        """Serialize to JSON counts dictionary."""
+        return {
+            "broken": self.broken,
+            "implemented": self.implemented,
+            "skipped": self.skipped,
+            "todo": self.todo,
+            "total": self.total,
+        }
+
+
+@dataclass(frozen=True)
+class ModuleReport:
+    """One module's normalized claim report."""
+
+    slug: str
+    title: str
+    description: str
+    counts: StatusCounts
+    claims: tuple[ClaimRecord, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to `json/<slug>.json` payload."""
+        return {
+            "claims": [claim.to_dict() for claim in self.claims],
+            "counts": self.counts.to_dict(),
+            "description": self.description,
+            "schema_version": SCHEMA_VERSION,
+            "slug": self.slug,
+            "title": self.title,
+        }
+
+
+@dataclass(frozen=True)
+class ModuleSummary:
+    """Summary row for one module in `claims/json/index.json` and `claims/README.md`."""
+
+    slug: str
+    title: str
+    counts: StatusCounts
+    summary: str = ""
+
+    def to_dict(self, *, include_markdown: bool = True) -> dict[str, Any]:
+        """Serialize to `json/index.json` module entry with paths relative to `--claims-dir`."""
+        payload: dict[str, Any] = {
+            "counts": self.counts.to_dict(),
+            "json": f"json/{self.slug}.json",
+            "slug": self.slug,
+            "title": self.title,
+        }
+        if include_markdown:
+            payload["markdown"] = f"{self.slug}.md"
+        if self.summary:
+            payload["summary"] = self.summary
+        return payload
+
+
+@dataclass(frozen=True)
+class OpenItem:
+    """Non-implemented (`broken` or `todo`) claim surfaced in `claims/README.md` and `claims/json/index.json`."""
+
+    module_slug: str
+    module_title: str
+    claim_id: str
+    id_explicit: bool
+    title: str
+    status: ClaimStatus
+    anchor: str
+    reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to `json/index.json` open-item entry."""
+        return {
+            "anchor": self.anchor,
+            "id": self.claim_id,
+            "id_explicit": self.id_explicit,
+            "module_slug": self.module_slug,
+            "module_title": self.module_title,
+            "reason": self.reason,
+            "status": self.status,
+            "title": self.title,
+        }
+
+
+@dataclass(frozen=True)
+class TagSummary:
+    """Cross-module tag summary row in `claims/json/index.json` and `claims/README.md`."""
+
+    tag: str
+    counts: StatusCounts
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to `json/index.json` tag entry."""
+        return {
+            "counts": self.counts.to_dict(),
+            "tag": self.tag,
+        }
+
+
+@dataclass(frozen=True)
+class IndexReport:
+    """Root index payload for `claims/json/index.json` and `claims/README.md`."""
+
+    counts: StatusCounts
+    modules: tuple[ModuleSummary, ...]
+    open_items: tuple[OpenItem, ...] = ()
+    tags: tuple[TagSummary, ...] = ()
+    formats: tuple[OutputFormat, ...] = DEFAULT_FORMATS
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to `json/index.json` payload."""
+        include_markdown = "markdown" in self.formats
+        return {
+            "counts": self.counts.to_dict(),
+            "formats": list(self.formats),
+            "modules": [module.to_dict(include_markdown=include_markdown) for module in self.modules],
+            "open_items": [item.to_dict() for item in self.open_items],
+            "schema_version": SCHEMA_VERSION,
+            "tags": [tag.to_dict() for tag in self.tags],
+        }

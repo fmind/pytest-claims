@@ -1,0 +1,189 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "strict_markers",
+              "value": true
+            },
+            {
+              "key": "misplaced_rejected",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify plain pytest keeps strict markers green without writing reports"
+            },
+            {
+              "status": "passed",
+              "title": "Verify modifier flags without --claims and @claim outside claims_root both fail fast"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-ALWAYSON",
+      "id_explicit": true,
+      "qualname": "test_always_on_guards_without_claims_flag",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_lifecycle.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "cli",
+        "lifecycle"
+      ],
+      "title": "Plain `pytest` enforces lifecycle marks and rejects misplaced `@claim` tests or standalone modifier flags"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "verified_states",
+              "value": [
+                "skipped",
+                "broken",
+                "todo"
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run mixed lifecycle suite and verify folded statuses and index open_items"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-STATES",
+      "id_explicit": true,
+      "qualname": "test_skipped_broken_teardown_and_per_case_todo",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_lifecycle.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "lifecycle"
+      ],
+      "title": "Skipped claims, assertion failures, teardown crashes, and per-parameter todo overrides fold deterministically"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "subtests_implemented",
+              "value": "implemented"
+            },
+            {
+              "key": "subtests_todo",
+              "value": "todo"
+            },
+            {
+              "key": "subtests_failed",
+              "value": "broken"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run passing and planned subtests claims and confirm clean green exit"
+            },
+            {
+              "status": "passed",
+              "title": "Run an active claim with a failing subtest and verify non-zero exit and broken status"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-SUBTESTS",
+      "id_explicit": true,
+      "qualname": "test_pytest9_subtests_lifecycle",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_lifecycle.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "lifecycle",
+        "pytest9"
+      ],
+      "title": "Pytest 9 built-in `subtests` marks failing subtests broken on active claims and green todo on planned claims"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "initial_status",
+              "value": "todo"
+            },
+            {
+              "key": "stale_todo_status",
+              "value": "broken"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Confirm failing todo spec succeeds in draft mode and records status as todo"
+            },
+            {
+              "status": "passed",
+              "title": "Confirm passing todo spec fails loudly as broken even under --runxfail"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-TODO",
+      "id_explicit": true,
+      "qualname": "test_todo_lifecycle",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_lifecycle.py"
+      },
+      "status": "implemented",
+      "summary": "This forces teams and coding agents to remove `status='todo'` as soon as a capability is implemented,\neven when pytest runs with `--runxfail`.",
+      "tags": [
+        "lifecycle"
+      ],
+      "title": "Planned `todo` claims stay green while unimplemented and fail once assertions pass"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 4,
+    "skipped": 0,
+    "todo": 0,
+    "total": 4
+  },
+  "description": "Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.",
+  "schema_version": 1,
+  "slug": "lifecycle",
+  "title": "Lifecycle"
+}

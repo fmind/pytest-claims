@@ -1,0 +1,175 @@
+{
+  "counts": {
+    "broken": 0,
+    "implemented": 14,
+    "skipped": 0,
+    "todo": 0,
+    "total": 14
+  },
+  "formats": [
+    "json",
+    "markdown"
+  ],
+  "modules": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 4,
+        "skipped": 0,
+        "todo": 0,
+        "total": 4
+      },
+      "json": "json/lifecycle.json",
+      "markdown": "lifecycle.md",
+      "slug": "lifecycle",
+      "summary": "Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.",
+      "title": "Lifecycle"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/privacy.json",
+      "markdown": "privacy.md",
+      "slug": "privacy",
+      "summary": "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
+      "title": "Privacy"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 5,
+        "skipped": 0,
+        "todo": 0,
+        "total": 5
+      },
+      "json": "json/reporting.json",
+      "markdown": "reporting.md",
+      "slug": "reporting",
+      "summary": "Deterministic Markdown and JSON claim generation across layouts, seeds, and workers.",
+      "title": "Reporting"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 3,
+        "skipped": 0,
+        "todo": 0,
+        "total": 3
+      },
+      "json": "json/security.json",
+      "markdown": "security.md",
+      "slug": "security",
+      "summary": "Repository confinement, tampered index rejection, Markdown safety, and partial-run guards.",
+      "title": "Security"
+    }
+  ],
+  "open_items": [],
+  "schema_version": 1,
+  "tags": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 4,
+        "skipped": 0,
+        "todo": 0,
+        "total": 4
+      },
+      "tag": "cli"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "config"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "determinism"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 4,
+        "skipped": 0,
+        "todo": 0,
+        "total": 4
+      },
+      "tag": "lifecycle"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "markdown"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "privacy"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "pytest9"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 5,
+        "skipped": 0,
+        "todo": 0,
+        "total": 5
+      },
+      "tag": "reporting"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 5,
+        "skipped": 0,
+        "todo": 0,
+        "total": 5
+      },
+      "tag": "security"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "storage"
+    }
+  ]
+}

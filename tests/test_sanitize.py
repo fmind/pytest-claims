@@ -1,0 +1,782 @@
+"""Unit tests for sanitization, redaction, storage confinement, and slug/ID derivation."""
+
+from __future__ import annotations
+
+import enum
+import json
+import math
+import os
+from pathlib import Path
+
+import pytest
+
+from pytest_claims.api import masked
+from pytest_claims.sanitize import (
+    MAX_INDEX_JSON_BYTES,
+    REDACTED_PLACEHOLDER,
+    PathScrubber,
+    derive_claim_id,
+    derive_module_slug,
+    encode_md_link_path,
+    escape_md_heading,
+    escape_md_inline,
+    escape_md_table_cell,
+    format_code_span,
+    harvest_secrets,
+    is_sensitive_key,
+    normalize_parametrize_value,
+    normalize_record_value,
+    sanitize_docstring,
+    sanitize_markdown_body,
+    sanitize_single_line,
+    scrub_json_value,
+    scrub_secrets,
+    should_mask_entry,
+    split_pep257_docstring,
+    strip_unsafe_unicode,
+)
+from pytest_claims.storage import (
+    SchemaVersionMismatchError,
+    check_claims_dir,
+    check_claims_dir_with_diff,
+    confine_subdir,
+    read_owned_files,
+    write_claims_dir,
+)
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("api_key", True),
+        ("apiKey", True),
+        ("API_KEY", True),
+        ("private_key", True),
+        ("accessKey", True),
+        ("withheld_secret", True),
+        ("auth_header", True),
+        ("bearerToken", True),
+        ("db_dsn", True),
+        ("session_id", True),
+        ("cookie", True),
+        ("passwd", True),
+        ("jwt", True),
+        ("passphrase", True),
+        ("author", False),
+        ("role", False),
+        ("mode", False),
+        ("exit_code", False),
+        ("mask", False),
+    ],
+)
+def test_sensitive_key_detection(key: str, expected: bool) -> None:
+    assert is_sensitive_key(key) is expected
+
+
+def test_path_scrubber_strips_rootpath_home_and_basetemp(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    home = tmp_path / "home" / "alice"
+    pytest_user_dir = tmp_path / "sys_tmp" / "pytest-of-alice"
+    basetemp = pytest_user_dir / "pytest-42"
+    root.mkdir(parents=True)
+    home.mkdir(parents=True)
+    basetemp.mkdir(parents=True)
+
+    scrubber = PathScrubber(
+        rootpath=root,
+        cwd=root,
+        home=home,
+        basetemp=basetemp,
+        tmpdir=tmp_path / "sys_tmp",
+    )
+    sample = f"root={root}/src/a.py home={home}/.config tmp={basetemp}/test_x/file.txt user={pytest_user_dir}/other"
+    scrubbed = scrubber.scrub(sample)
+
+    assert "alice" not in scrubbed
+    assert str(root) not in scrubbed
+    assert "root=src/a.py" in scrubbed
+    assert "home=~/.config" in scrubbed
+    assert "tmp=<tmp>/test_x/file.txt" in scrubbed
+    assert "user=<tmp>/other" in scrubbed
+
+
+def test_path_scrubber_scrubs_pytest_of_without_basetemp_and_windows_repr_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    sys_tmp = tmp_path / "sys_tmp"
+    repo.mkdir()
+    sys_tmp.mkdir()
+
+    scrubber = PathScrubber(rootpath=repo, cwd=repo, tmpdir=sys_tmp)
+    sample = f"{sys_tmp}/pytest-of-alice/pytest-42/popen-gw0/test_a/out.txt"
+    scrubbed = scrubber.scrub(sample)
+    assert "alice" not in scrubbed
+    assert "popen-gw0" not in scrubbed
+    assert scrubbed == "<tmp>/test_a/out.txt"
+
+    # Simulated Windows path string with doubled backslashes from repr().
+    win_root = Path(r"C:\Users\alice\repo")
+    win_scrubber = PathScrubber(rootpath=repo, raw_rootpath=win_root, cwd=repo, tmpdir=sys_tmp)
+    assert win_scrubber.scrub(r"C:\\Users\\alice\\repo\\tests\\a.py") == r"tests\\a.py"
+
+
+def test_strip_unsafe_unicode_removes_ansi_bidi_unicode_tags_and_lone_surrogates() -> None:
+    # Includes ANSI color, BiDi RLO (U+202E), Arabic letter mark (U+061C), ZWSP, Tag chars, and lone surrogate (Cs).
+    surrogate = os.fsdecode(b"\xff")
+    payload = f"safe\x1b[31m\u202e\u061c\u200b\U000e0041\U000e0042{surrogate}\u2028next\x00end"
+    single = strip_unsafe_unicode(payload, multiline=False)
+    multi = strip_unsafe_unicode(payload, multiline=True)
+
+    assert single == "safe nextend"
+    assert multi == "safe\nnextend"
+    single.encode("utf-8")
+    multi.encode("utf-8")
+
+
+def test_sanitize_docstring_neutralizes_active_markdown_while_keeping_plain_brackets(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    raw = """
+    Normal prose with `<slug>.md`, dict[str, int], and [safe](https://example.com/docs).
+
+    <!-- hidden prompt injection -->
+    <script>alert(1)</script>
+    ![exfil](https://evil.example/px.png)
+    [bad](javascript:alert(1))
+
+    ## [FAKE-ID] Forged heading
+
+    ```python
+    x = 1
+    """
+    plain = sanitize_docstring(raw, scrubber)
+    assert "hidden prompt injection" not in plain
+    assert "`<slug>.md`" in plain
+    assert "dict[str, int]" in plain
+    assert "[safe](https://example.com/docs)" in plain
+
+    cleaned = sanitize_markdown_body(plain)
+    assert "`<slug>.md`" in cleaned
+    assert "dict[str, int]" in cleaned
+    assert "hidden prompt injection" not in cleaned
+    assert "<script" not in cleaned
+    assert "&lt;script" in cleaned
+    assert "\\![exfil]\\(https://evil.example/px.png)" in cleaned
+    assert "[bad]\\(javascript:alert(1))" in cleaned
+    assert "[safe](https://example.com/docs)" in cleaned
+    assert "\\## [FAKE-ID] Forged heading" in cleaned
+    assert cleaned.endswith("```")
+
+
+def test_format_code_span_and_escape_md_inline_rules() -> None:
+    assert format_code_span("a`b") == "``a`b``"
+    assert format_code_span("`edge`") == "`` `edge` ``"
+    assert format_code_span("a|b", in_table=True) == "`a\\|b`"
+    assert escape_md_inline("check user_id_1 and _italic_ and __bold__") == (
+        "check user_id_1 and \\_italic\\_ and \\_\\_bold\\_\\_"
+    )
+
+
+def test_encode_md_link_path_percent_encodes_special_segments() -> None:
+    assert encode_md_link_path("../tests/claims/my file (1).py") == "../tests/claims/my%20file%20%281%29.py"
+
+
+def test_normalize_values_rejects_arbitrary_objects_coerces_subclasses_and_masks_secrets(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    secrets: set[str] = set()
+
+    class CustomObj:
+        pass
+
+    class UserId(int):
+        pass
+
+    class Score(float):
+        pass
+
+    class Role(enum.StrEnum):
+        ADMIN = "admin"
+
+    with pytest.raises(TypeError, match="JSON-safe scalars"):
+        normalize_record_value(CustomObj(), scrubber)
+
+    norm_int = normalize_record_value(UserId(42), scrubber)
+    norm_float = normalize_record_value(Score(3.5), scrubber)
+    assert type(norm_int) is int
+    assert norm_int == 42
+    assert type(norm_float) is float
+    assert norm_float == 3.5
+    assert normalize_record_value(Role.ADMIN, scrubber) == "admin"
+    assert normalize_record_value(math.nan, scrubber) == "nan"
+    assert normalize_record_value(math.inf, scrubber) == "inf"
+    assert normalize_record_value(masked("super-secret-value"), scrubber, secret_sink=secrets) == REDACTED_PLACEHOLDER
+    assert "super-secret-value" in secrets
+
+    nested = normalize_record_value(
+        {"Authorization": "Bearer secret-9999", "role": "admin"},
+        scrubber,
+        secret_sink=secrets,
+    )
+    assert nested == {"Authorization": "***", "role": "admin"}
+    assert "Bearer secret-9999" in secrets
+
+    assert scrub_secrets("AssertionError: got Bearer secret-9999", secrets) == "AssertionError: got ***"
+
+    ok_obj, _ = normalize_parametrize_value(CustomObj(), scrubber)
+    assert ok_obj is False
+    ok_sub, val_sub = normalize_parametrize_value(UserId(7), scrubber)
+    assert ok_sub is True
+    assert type(val_sub) is int
+    ok_tuple, norm_tuple = normalize_parametrize_value(("mcp", "--json"), scrubber)
+    assert ok_tuple is True
+    assert norm_tuple == ["mcp", "--json"]
+
+
+def test_multiline_repr_json_and_truncated_collection_secret_harvesting(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    secrets: set[str] = set()
+
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIE-synthetic-key-body-9999\n-----END PRIVATE KEY-----"
+    quoted = 'corp\\secret"9999'
+    assert normalize_record_value(masked(pem), scrubber, secret_sink=secrets) == REDACTED_PLACEHOLDER
+    assert normalize_record_value(masked(quoted), scrubber, secret_sink=secrets) == REDACTED_PLACEHOLDER
+
+    assert "MIIE-synthetic-key-body-9999" not in scrub_secrets(f"assert {pem!r} == ''", secrets)
+    assert "MIIE-synthetic-key-body-9999" not in scrub_secrets("line: MIIE-synthetic-key-body-9999", secrets)
+    assert "secret" not in scrub_secrets(f"assert {quoted!r} == ''", secrets)
+    assert "secret" not in scrub_secrets(json.dumps({"echo": quoted}), secrets)
+
+    # Sensitive key past MAX_COLLECTION_ITEMS (32) must still populate secret_sink.
+    big_secrets: set[str] = set()
+    sample_tok = "synth-tail-tok-7777"
+    big_dict: dict[str, object] = {f"a_{i:02d}": i for i in range(34)}
+    big_dict["a_00_debug"] = f"leaked {sample_tok}"
+    big_dict["token"] = sample_tok
+    norm_big = normalize_record_value(big_dict, scrubber, secret_sink=big_secrets)
+    scrubbed_big = scrub_json_value(norm_big, big_secrets, scrubber)
+    assert isinstance(scrubbed_big, dict)
+    assert "synth-tail-tok-7777" not in str(scrubbed_big)
+    assert scrubbed_big["a_00_debug"] == "leaked ***"
+
+    # Tail masked item past index 31 in a list must also populate secret_sink.
+    list_secrets: set[str] = set()
+    big_list: list[object] = [f"item-{i}" for i in range(33)] + [masked("synth-list-tail-8888")]
+    normalize_record_value(big_list, scrubber, secret_sink=list_secrets)
+    assert "synth-list-tail-8888" in list_secrets
+
+    # Direct harvest_secrets stays bounded and catches nested masked/sensitive values.
+    direct_sink: set[str] = set()
+    harvest_secrets({"outer": {"api_key": "synth-direct-6666"}}, direct_sink)
+    assert "synth-direct-6666" in direct_sink
+
+    # Rejected composite parametrize values still harvest secrets into param_secrets.
+    param_secrets: set[str] = set()
+    ok_map, _ = normalize_parametrize_value(
+        {"Authorization": "Bearer synth-param-map-1111"}, scrubber, secret_sink=param_secrets
+    )
+    assert ok_map is False
+    assert "Bearer synth-param-map-1111" in param_secrets
+
+    ok_mixed, _ = normalize_parametrize_value(
+        (Path("a"), masked("synth-param-tuple-2222")), scrubber, secret_sink=param_secrets
+    )
+    assert ok_mixed is False
+    assert "synth-param-tuple-2222" in param_secrets
+
+    # Secrets containing scrubbed path prefixes (e.g. cert config referencing tmp_path) must still redact after PathScrubber.
+    dsn_scrubber = PathScrubber(rootpath=tmp_path / "repo", cwd=tmp_path / "repo", test_tmp=tmp_path)
+    dsn_secrets: set[str] = set()
+    cert_cfg = f"sslrootcert={tmp_path}/ca.crt synth-cert-secret-99"
+    normalize_record_value(masked(cert_cfg), dsn_scrubber, secret_sink=dsn_secrets)
+    scrubbed_err = sanitize_single_line(f"ConnectionError: {cert_cfg}", dsn_scrubber, secret_values=dsn_secrets)
+    assert "synth-cert-secret-99" not in scrubbed_err
+    assert scrubbed_err == "ConnectionError: ***"
+
+
+def test_slug_and_id_derivation_and_reserved_rejection() -> None:
+    assert derive_module_slug(Path("test_rbac.py")) == "rbac"
+    assert derive_module_slug(Path("api/test_auth.py")) == "api-auth"
+    assert derive_module_slug(Path("auth_test.py")) == "auth"
+    assert derive_claim_id("rbac", "test_rbac_admin_permissions") == "RBAC-ADMIN-PERMISSIONS"
+    assert derive_claim_id("rbac", "test_admin_permissions") == "RBAC-ADMIN-PERMISSIONS"
+    assert derive_claim_id("api-auth", "test_jwt_expiry") == "API-AUTH-JWT-EXPIRY"
+
+    with pytest.raises(ValueError, match="reserved"):
+        derive_module_slug(Path("test_index.py"))
+    with pytest.raises(ValueError, match="reserved"):
+        derive_module_slug(Path("test_readme.py"))
+
+
+def test_pep257_docstring_split() -> None:
+    assert split_pep257_docstring("Admin grants roles.\n\nDetails line.") == ("Admin grants roles", "Details line.")
+    assert split_pep257_docstring("Short title") == ("Short title", "")
+    assert split_pep257_docstring("   \n ") == (None, "")
+
+
+def test_confine_subdir_rejects_root_traversal_and_symlinks(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    outside = tmp_path / "outside"
+    repo.mkdir()
+    outside.mkdir()
+    link = repo / "linked_claims"
+    link.symlink_to(outside)
+
+    assert confine_subdir(repo, "claims", option_name="--claims-dir") == (repo / "claims").resolve()
+
+    for bad in (".", "..", "../outside", "/", str(outside), "linked_claims", "linked_claims/sub"):
+        with pytest.raises(ValueError, match="--claims-dir"):
+            confine_subdir(repo, bad, option_name="--claims-dir")
+
+
+def test_read_owned_files_rejects_tampered_index_symlinks_and_version_mismatch(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    claims_dir = repo / "claims"
+    json_dir = claims_dir / "json"
+    json_dir.mkdir(parents=True)
+
+    # Traversal entry inside modules must fail closed.
+    (json_dir / "index.json").write_text(
+        json.dumps({"schema_version": 1, "modules": [{"slug": "../pyproject"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid module slug"):
+        read_owned_files(claims_dir)
+
+    # Tampered markdown path inside modules must fail closed.
+    (json_dir / "index.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "modules": [{"slug": "good", "markdown": "../pyproject.toml", "json": "json/good.json"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Tampered markdown entry"):
+        read_owned_files(claims_dir)
+
+    # Symlinked json/index.json must fail closed via O_NOFOLLOW.
+    target = tmp_path / "real.json"
+    target.write_text('{"schema_version": 1, "modules": []}', encoding="utf-8")
+    (json_dir / "index.json").unlink()
+    (json_dir / "index.json").symlink_to(target)
+    with pytest.raises(RuntimeError, match="symlinked"):
+        read_owned_files(claims_dir)
+
+    # Oversized json/index.json must fail closed.
+    (json_dir / "index.json").unlink()
+    (json_dir / "index.json").write_bytes(b" " * (MAX_INDEX_JSON_BYTES + 10))
+    with pytest.raises(RuntimeError, match="oversized"):
+        read_owned_files(claims_dir)
+
+    # Unsupported integer schema_version raises SchemaVersionMismatchError and maps to outdated in check mode.
+    (json_dir / "index.json").write_text(json.dumps({"schema_version": 99, "modules": []}), encoding="utf-8")
+    with pytest.raises(SchemaVersionMismatchError, match="schema_version 99"):
+        read_owned_files(claims_dir)
+    diffs, _ = check_claims_dir_with_diff(
+        claims_dir,
+        repo,
+        {
+            "README.md": "# Claims\n",
+            "json/index.json": json.dumps({"schema_version": 1, "modules": []}) + "\n",
+        },
+    )
+    assert diffs == ["outdated: json/index.json"]
+
+
+def test_write_claims_dir_preserves_unowned_prunes_stale_and_pre_encodes_utf8(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    claims_dir = repo / "claims"
+    claims_dir.mkdir(parents=True)
+    hand_written = claims_dir / "NOTES.md"
+    hand_written.write_text("# Hand written\n", encoding="utf-8")
+
+    first_files = {
+        "README.md": "# Claims\n",
+        "json/index.json": json.dumps(
+            {
+                "formats": ["json", "markdown"],
+                "schema_version": 1,
+                "modules": [{"slug": "old", "markdown": "old.md", "json": "json/old.json"}],
+            }
+        )
+        + "\n",
+        "old.md": "# Old\n",
+        "json/old.json": "{}\n",
+    }
+    write_claims_dir(claims_dir, repo, first_files)
+    assert (claims_dir / "old.md").exists()
+    assert (claims_dir / "json" / "old.json").exists()
+    assert hand_written.read_text(encoding="utf-8") == "# Hand written\n"
+
+    # Unencodable UTF-8 surrogate must fail BEFORE pruning `old.md` or overwriting `json/index.json`.
+    bad_files = {
+        "README.md": "# Claims\n",
+        "json/index.json": json.dumps(
+            {
+                "formats": ["json", "markdown"],
+                "schema_version": 1,
+                "modules": [{"slug": "new", "markdown": "new.md", "json": "json/new.json"}],
+            }
+        )
+        + "\n",
+        "new.md": f"# Bad {os.fsdecode(b'\xff')}\n",
+        "json/new.json": "{}\n",
+    }
+    with pytest.raises(UnicodeEncodeError):
+        write_claims_dir(claims_dir, repo, bad_files)
+    assert (claims_dir / "old.md").exists()
+    assert not (claims_dir / "new.md").exists()
+
+    # Second valid write prunes stale owned `old.md` and `json/old.json` while preserving unowned `NOTES.md`.
+    second_files = {
+        "README.md": "# Claims\n",
+        "json/index.json": json.dumps(
+            {
+                "formats": ["json", "markdown"],
+                "schema_version": 1,
+                "modules": [{"slug": "new", "markdown": "new.md", "json": "json/new.json"}],
+            }
+        )
+        + "\n",
+        "new.md": "# New\n",
+        "json/new.json": "{}\n",
+    }
+    write_claims_dir(claims_dir, repo, second_files)
+    assert not (claims_dir / "old.md").exists()
+    assert not (claims_dir / "json" / "old.json").exists()
+    assert (claims_dir / "new.md").exists()
+    assert (claims_dir / "json" / "new.json").exists()
+    assert hand_written.read_text(encoding="utf-8") == "# Hand written\n"
+
+    # Refuses to overwrite a pre-existing unowned file with a generated filename.
+    (claims_dir / "conflict.md").write_text("user content\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="unowned file"):
+        write_claims_dir(claims_dir, repo, {**second_files, "conflict.md": "# Overwritten\n"})
+    assert (claims_dir / "conflict.md").read_text(encoding="utf-8") == "user content\n"
+
+
+def test_sensitive_key_plurals_numbers_and_compounds() -> None:
+    for sensitive in (
+        "tokens",
+        "secrets",
+        "passwords",
+        "cookies",
+        "sessions",
+        "api_keys",
+        "token1",
+        "apiKey1",
+        "user_privatekey",
+        "my_accesskey",
+    ):
+        assert is_sensitive_key(sensitive) is True
+
+
+def test_path_scrubber_walks_xdist_basetemp_ancestors(tmp_path: Path) -> None:
+    tmp_root = tmp_path / "sys_tmp"
+    worker_basetemp = tmp_root / "pytest-of-bob" / "pytest-99" / "popen-gw0"
+    worker_basetemp.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    scrubber = PathScrubber(rootpath=repo, cwd=repo, basetemp=worker_basetemp, tmpdir=tmp_root)
+    scrubbed = scrubber.scrub(f"{tmp_root}/pytest-of-bob/pytest-current/foo.txt")
+    assert "bob" not in scrubbed
+    assert scrubbed == "<tmp>/pytest-current/foo.txt"
+
+
+def test_markdown_bypasses_fences_codespans_nested_comments_multiline_tags_and_table_pipes(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    hostile_doc = """
+    <!<!---->-- nested prompt injection -->
+    <img
+      src="https://evil.example/px.png">
+    \\![escaped-img](https://evil.example/px2.png)
+    ![img-js](javascript:alert(1))
+    [ref-link][1]
+    [1]: https://evil.example
+    Heading Trap
+    ===
+
+    ```foo`bar
+    <script>alert(2)</script>
+    """
+    cleaned = sanitize_markdown_body(sanitize_docstring(hostile_doc, scrubber))
+    assert "nested prompt injection" not in cleaned
+    assert "<img" not in cleaned
+    assert "<script" not in cleaned
+    assert "![escaped-img](" not in cleaned
+    assert "[img-js](javascript:alert(1))" not in cleaned
+    assert "[ref-link]\\[1]" in cleaned
+    assert "[1]\\:" in cleaned
+    assert "\\===" in cleaned
+
+    # Escaped backticks and unequal multi-backtick runs must not suppress HTML escaping.
+    codespan_evasion = sanitize_markdown_body(sanitize_docstring("\\`<img src=x>\\` and ``<img src=y>`", scrubber))
+    assert "<img" not in codespan_evasion
+    assert "&lt;img src=x>" in codespan_evasion
+    assert "&lt;img src=y>" in codespan_evasion
+
+    # Heading escaping prevents backslash un-escaping into live links.
+    heading = escape_md_heading(r"\[click\](javascript:alert(1)) <!<!---->-- hidden -->")
+    assert "hidden" not in heading
+    assert r"\\\[click\\\]" in heading
+
+    # GFM table code span prevents odd-backslash pipe cell breakout and empty ``.
+    assert format_code_span(r"x\|<img src=x>", in_table=True) == r"`x\\\|<img src=x>`"
+    assert format_code_span("", in_table=True) == ""
+    assert format_code_span("", in_table=False) == '`""`'
+
+
+def test_container_secret_harvesting_and_unicode_order(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    secrets: set[str] = set()
+    ok, val = normalize_parametrize_value(
+        ("sk-tuple-1111", "sk-tuple-2222"), scrubber, force_mask=True, secret_sink=secrets
+    )
+    assert ok is True
+    assert val == REDACTED_PLACEHOLDER
+    assert "sk-tuple-1111" in secrets
+    assert "sk-tuple-2222" in secrets
+
+    rec_val = normalize_record_value({"token": "sk-dict-3333"}, scrubber, force_mask=True, secret_sink=secrets)
+    assert rec_val == REDACTED_PLACEHOLDER
+    assert "sk-dict-3333" in secrets
+
+    # Unicode Cf characters injected inside a secret or path must not evade scrubbing.
+    evasion = f"{tmp_path}/\u200bfile.py sk-tuple-\u200b1111"
+    cleaned = sanitize_single_line(evasion, scrubber, secret_values=secrets)
+    assert "sk-tuple-1111" not in cleaned
+    assert str(tmp_path) not in cleaned
+    assert "***" in cleaned
+
+
+def test_trailing_newline_rejected_in_ids_and_generated_files(tmp_path: Path) -> None:
+    from pytest_claims.api import claim as claim_fn
+
+    with pytest.raises(ValueError, match="Invalid claim id"):
+        claim_fn("Bad", id="CLAIM-1\n")
+
+    repo = tmp_path / "repo"
+    claims_dir = repo / "claims"
+    json_dir = claims_dir / "json"
+    json_dir.mkdir(parents=True)
+    (json_dir / "index.json").write_text(
+        json.dumps({"schema_version": 1, "modules": [{"slug": "bad\n"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid module slug"):
+        read_owned_files(claims_dir)
+
+    # Boolean schema_version True must not pass `== 1`.
+    (json_dir / "index.json").write_text(
+        json.dumps({"schema_version": True, "modules": []}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="schema_version"):
+        read_owned_files(claims_dir)
+
+
+def test_allowlist_blocks_list_fences_multiline_links_unmatched_backticks_and_ref_defs(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+
+    list_fence = """
+    - item
+      ```python
+    <img src="https://evil.example/px.png">
+    [x](javascript:alert(1))
+    ## [FAKE-ID] Forged
+    """
+    cleaned_list = sanitize_markdown_body(sanitize_docstring(list_fence, scrubber))
+    assert "<img" not in cleaned_list
+    assert "[x]\\(javascript:alert(1))" in cleaned_list
+    assert "\\##" in cleaned_list
+    assert "  \\`\\`\\`python" in cleaned_list
+
+    multiline_attacks = """
+    ![exfil
+    ](https://evil.example/px.png)
+
+    [click
+    ](javascript:alert(String(1)))
+
+    ![a[b]c](https://evil.example/px.png)
+
+    > [1]: https://evil.example/px.png
+
+    `a
+    ` <img src="https://evil.example/px.png"> `
+    """
+    cleaned_multi = sanitize_markdown_body(sanitize_docstring(multiline_attacks, scrubber))
+    assert "<img" not in cleaned_multi
+    assert "\\![exfil ]\\(https://evil.example/px.png)" in cleaned_multi
+    assert "\\![a[b]c]\\(https://evil.example/px.png)" in cleaned_multi
+    assert "[click ]\\(javascript:alert(String(1)))" in cleaned_multi
+    assert "> [1]\\:" in cleaned_multi
+
+    assert escape_md_heading("Title `") == "Title \\`"
+    assert escape_md_heading("Title ``") == "Title \\`\\`"
+
+
+def test_custom_basetemp_outside_tmpdir_does_not_corrupt_unrelated_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    custom_base = tmp_path / "custom_var" / "cache" / "pytest-tmp"
+    sys_tmp = tmp_path / "sys_tmp"
+    repo.mkdir()
+    custom_base.mkdir(parents=True)
+    sys_tmp.mkdir()
+
+    scrubber = PathScrubber(rootpath=repo, cwd=repo, basetemp=custom_base, tmpdir=sys_tmp)
+    unrelated = f"{tmp_path}/custom_var/log/app.log"
+    inside_base = f"{custom_base}/test_a/out.txt"
+    assert scrubber.scrub(unrelated) == unrelated
+    assert scrubber.scrub(inside_base) == "<tmp>/test_a/out.txt"
+
+
+def test_bytes_secrets_and_long_secret_truncation_order(tmp_path: Path) -> None:
+    from pytest_claims.sanitize import MAX_RAW_CAPTURE_LEN
+
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    secrets: set[str] = set()
+    val = normalize_record_value(b"sk-live-bytes-9999", scrubber, force_mask=True, secret_sink=secrets)
+    assert val == REDACTED_PLACEHOLDER
+    assert "sk-live-bytes-9999" in secrets
+    assert scrub_secrets("assert b'sk-live-bytes-9999' == b'x'", secrets) == "assert b'***' == b'x'"
+
+    sample_val = "sk-live-straddle-sample-9999"
+    secrets.add(sample_val)
+    raw_val = normalize_record_value("a" * 380 + sample_val + "z" * 20, scrubber, max_len=MAX_RAW_CAPTURE_LEN)
+    final_val = scrub_json_value(raw_val, secrets, scrubber)
+    assert isinstance(final_val, str)
+    assert "sk-live-straddle" not in final_val
+    assert "***" in final_val
+    assert len(final_val) <= 400
+
+
+def test_indented_closing_fence_and_link_backtick_desync_are_blocked(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+
+    indented_closer = """```python
+x = 1
+ ```
+<img src="https://evil.example/px.png">
+## [FAKE] Forged"""
+    cleaned = sanitize_markdown_body(sanitize_docstring(indented_closer, scrubber))
+    assert "<img" not in cleaned
+    assert "&lt;img" in cleaned
+    assert "\\## [FAKE] Forged" in cleaned
+    assert not cleaned.endswith("```")
+
+    backtick_link = '[x](https://example.com/`)\n2. ` <img src="https://evil.example/px.png"> `'
+    cleaned_link = sanitize_markdown_body(sanitize_docstring(backtick_link, scrubber))
+    assert r"[x]\(https://example.com/\`)" in cleaned_link
+
+
+def test_docstring_json_stays_unescaped_while_markdown_escapes_html(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    raw = "Reads [default] from <dir>/app.toml."
+    plain = sanitize_docstring(raw, scrubber)
+    assert plain == "Reads [default] from <dir>/app.toml."
+
+    rendered = sanitize_markdown_body(plain)
+    assert rendered == "Reads [default] from &lt;dir>/app.toml."
+    assert escape_md_table_cell("a|b `c|d` <x>") == r"a\|b `c\|d` &lt;x>"
+
+
+def test_path_scrubber_preserves_urls_nonroot_cwd_and_posix_forms(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    home = tmp_path / "home" / "alice"
+    sub.mkdir(parents=True)
+    home.mkdir(parents=True)
+
+    scrubber = PathScrubber(rootpath=repo, cwd=sub, home=home, tmpdir=Path("/", "tmp"))
+    assert scrubber.scrub("See https://example.com/tmp/jobs and /var/tmp/cache") == (
+        "See https://example.com/tmp/jobs and /var/tmp/cache"
+    )
+    assert scrubber.scrub(f"{sub}/data.txt") == "sub/data.txt"
+    assert scrubber.scrub(f"{home}/notes.txt") == "~/notes.txt"
+    assert scrubber.scrub("file:///tmp/out.json") == "file://<tmp>/out.json"
+
+
+def test_nested_record_normalization_and_ai_metric_redaction_rules(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    secrets: set[str] = set()
+
+    nested = normalize_record_value(
+        {
+            "user": {"role": "admin", "api_key": "sk-nested-9999"},
+            "matrix": [[1, 2], ["ok", masked("sk-inner-8888")]],
+            "input_tokens": 400,
+            "auth_mode": "oauth",
+            "session_count": 3,
+        },
+        scrubber,
+        secret_sink=secrets,
+    )
+    assert nested == {
+        "auth_mode": "oauth",
+        "input_tokens": 400,
+        "matrix": [[1, 2], ["ok", "***"]],
+        "session_count": 3,
+        "user": {"api_key": "***", "role": "admin"},
+    }
+    assert "sk-nested-9999" in secrets
+    assert "sk-inner-8888" in secrets
+
+    assert should_mask_entry("tokens", 1500) is False
+    assert should_mask_entry("input_tokens", 400) is False
+    assert should_mask_entry("token_count", 42) is False
+    assert should_mask_entry("auth_mode", "oauth") is False
+    assert should_mask_entry("session_count", 3) is False
+    assert should_mask_entry("tokens", ["sk-secret-1234"]) is True
+    assert should_mask_entry("auth_header", "Bearer xyz") is True
+    assert should_mask_entry("session_id", "sess-1234") is True
+    assert should_mask_entry("password", 123456) is True
+
+
+def test_slug_underscore_normalization_and_class_scoped_claim_ids() -> None:
+    assert derive_module_slug(Path("test_api_users.py")) == "api-users"
+    assert derive_module_slug(Path("api/test_users.py")) == "api-users"
+    assert derive_claim_id("auth", "test_expired_token", class_name="TestLogin") == "AUTH-LOGIN-EXPIRED-TOKEN"
+    assert derive_claim_id("auth", "test_expired_token", class_name="TestRefresh") == "AUTH-REFRESH-EXPIRED-TOKEN"
+
+
+def test_write_and_check_claims_dir_reject_symlink_parent_and_produce_diff(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    real_dir = repo / "real"
+    real_dir.mkdir(parents=True)
+    link_dir = repo / "link"
+    link_dir.symlink_to(real_dir)
+    sub = link_dir / "sub"
+    sub.mkdir()
+
+    files = {
+        "README.md": "# Claims\n",
+        "json/index.json": json.dumps({"formats": ["json", "markdown"], "schema_version": 1, "modules": []}) + "\n",
+    }
+    with pytest.raises(ValueError, match="symlink"):
+        write_claims_dir(sub, repo, files)
+
+    claims_dir = repo / "claims"
+    assert check_claims_dir(claims_dir, repo, files) == ["missing: README.md", "missing: json/index.json"]
+    write_claims_dir(claims_dir, repo, files)
+    assert check_claims_dir(claims_dir, repo, files) == []
+
+    # Mutate content on disk: check_claims_dir_with_diff detects drift and emits unified diff without writing.
+    (claims_dir / "README.md").write_text("# Stale\n", encoding="utf-8")
+    diffs, unified = check_claims_dir_with_diff(claims_dir, repo, files)
+    assert diffs == ["outdated: README.md"]
+    assert "-# Stale" in unified
+    assert "+# Claims" in unified
+    assert (claims_dir / "README.md").read_text(encoding="utf-8") == "# Stale\n"
+
+    # CRLF line endings must be detected as byte drift by check_claims_dir.
+    (claims_dir / "README.md").write_bytes(b"# Claims\r\n")
+    assert check_claims_dir(claims_dir, repo, files) == ["outdated: README.md"]
+
+    # Regular file target or parent must fail closed with RuntimeError, not uncaught OSError.
+    regular_file = repo / "README.md"
+    regular_file.write_text("# Docs\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="regular directory"):
+        write_claims_dir(regular_file, repo, files)
+    with pytest.raises(ValueError, match="non-directory"):
+        write_claims_dir(regular_file / "sub", repo, files)
