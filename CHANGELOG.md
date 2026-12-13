@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.3] - 2026-12-13
+
+### Fixed
+
+- Neutralize GitHub Flavored Markdown table delimiter rows in docstring bodies so unescaped pipes inside inline code spans cannot inject raw HTML.
+- Preserve nested record mapping keys until secret scrubbing completes so secrets straddling the 128-character key cap cannot leak partial prefixes, and reject claim source paths containing unsafe Unicode control or formatting characters.
+- Clear stale todo subtest failure state between reruns, stop duplicating `XFailed` prefixes in setup and subtest xfail reasons, and fix missing `self` parameters in the `README.md` `Writing Claims` `TestRoleHierarchy` example with live execution parity checks in `tests/test_plugin_reporting.py`.
+
+### Changed
+
+- Extract pytest-free report aggregation into `pytest_claims.aggregate`, move Markdown escaping helpers into `pytest_claims.render`, simplify `storage.py`, and split `tests/test_plugin.py` into focused lifecycle, reporting, runtime, and security suites.
+- Streamline `README.md`, document all `[tool.pytest]` configuration options (`claims_root`, `claims_dir`, `claims_formats`, `claims_source_lines`, `claims_forbid_fixtures`), partial-run rules, and `claims/CONTEXT.md` usage, align `AGENTS.md`, and parallelize `mise run claims`.
+- Tighten static analysis (`ty` `all = "error"`, Ruff 0.17+ curated defaults, and `@override` on `MaskedValue.__repr__`), enforce `claims_forbid_fixtures = ["monkeypatch"]` on repository claim tests, and run non-editable wheel testing (`UV_NO_EDITABLE=1`) and PR `uv audit --locked` in CI.
+
 ## [0.1.2] - 2026-12-13
 
 ### Added
