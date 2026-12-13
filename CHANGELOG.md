@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- Preserve balanced inline code spans and mid-line `#` references (such as `#L` source links) inside `step()` titles and `record()` notes while keeping active Markdown and HTML neutralized.
+- Accept both `tuple[str, ...]` and `list[str]` for `@claim(..., tags=...)` in static type annotations, verified across `ty`, `mypy --strict`, and `basedpyright`.
+- Publish [docs/assets/overview.svg](docs/assets/overview.svg) referenced by `README.md` and enforce LF checkouts via `.gitattributes` for Windows contributors.
+
+### Changed
+
+- Add macOS and Windows CI gates, Draft 2020-12 `jsonschema` validation tests, `pytest-socket` offline guards, `ty` error-on-warning, and stricter complexity limits (`<= 10`) in `src/`.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
