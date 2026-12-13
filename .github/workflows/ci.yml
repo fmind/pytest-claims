@@ -74,6 +74,33 @@ jobs:
           TZ: UTC
           UV_MALWARE_CHECK: "1"
         run: uv run --locked --python 3.12 pytest --claims-check
+  lowest:
+    name: Lowest pytest 9.0 floor
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+        with:
+          tools: uv
+          cache: false
+      - name: Verify claims suite on lowest-direct pytest 9.0
+        env:
+          TZ: UTC
+          UV_LOCKED: "0"
+          UV_MALWARE_CHECK: "1"
+        run: >-
+          uv run --isolated --no-build --resolution lowest-direct --no-dev
+          --with 'pytest>=9.0,<9.1' --with 'pytest-randomly>=5.1.0'
+          --with 'pytest-socket>=0.8.1' --with 'pytest-timeout>=2.4.0'
+          --with 'pytest-xdist>=3.6.0' --with 'jsonschema>=4.23.0' --python 3.12
+          pytest -n auto --dist loadscope tests/claims --claims-check
   macos:
     # Exercise macOS symlinked temp roots, case-insensitive paths, and macOS lockfile pins.
     name: Test on macOS

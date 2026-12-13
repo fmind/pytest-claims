@@ -62,7 +62,7 @@ run = "{{vars.uv}} pytest tests/claims -n auto --dist loadscope --claims"
 [tasks.clean]
 alias = "n"
 description = "Remove build artifacts and caches"
-run = "rm -rf .cache .pytest_cache .ruff_cache dist"
+run = "rm -rf .cache .hypothesis .pytest_cache .ruff_cache dist"
 
 [tasks.format]
 alias = "f"
@@ -90,6 +90,6 @@ run = "{{vars.uv}} pytest -n auto --dist loadscope --claims-check"
 
 [tasks.upgrade]
 alias = "u"
-description = "Upgrade dependencies to latest compatible versions, refusing known malware"
+description = "Upgrade Python dependencies to latest compatible versions, refusing known malware"
 env = { UV_MALWARE_CHECK = "1" }
 run = "uv sync --all-groups --upgrade"
