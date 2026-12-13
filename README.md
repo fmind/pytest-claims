@@ -1,12 +1,14 @@
 # pytest-claims
 
+[![CI](https://github.com/fmind/pytest-claims/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/pytest-claims/actions/workflows/ci.yml?query=branch%3Amain) [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)](https://github.com/fmind/pytest-claims/blob/main/pyproject.toml) [![License: MIT](https://img.shields.io/github/license/fmind/pytest-claims)](https://github.com/fmind/pytest-claims/blob/main/LICENSE)
+
 Turn black-box `pytest` acceptance tests in `tests/claims/` into deterministic Markdown (`claims/*.md`) and JSON (`claims/json/*.json`) living documentation.
 
 ## Why `pytest-claims`
 
 - **Single source of truth**: Python tests under `tests/claims/` own the specification, with no `.feature` files, no Node or Java runtime, and no timestamps or durations.
 - **Pure Python hierarchy**: PEP 257 docstrings structure your specs cleanly (`module` docstring = `# Title`, `class` docstring = `## Section`, `@claim` test docstring = claim heading and summary).
-- **Clean human vs machine separation**: writes stakeholder-ready Markdown directly in `claims/` (`claims/README.md` auto-renders on GitHub alongside `claims/<slug>.md`), while keeping machine-readable JSON in `claims/json/` (`claims/json/index.json` and `claims/json/<slug>.json`) backed by [JSON Schema v1](src/pytest_claims/schemas/v1.json).
+- **Clean human vs machine separation**: writes stakeholder-ready Markdown directly in `claims/` (`claims/README.md` auto-renders on GitHub alongside `claims/<slug>.md`), while keeping machine-readable JSON in `claims/json/` (`claims/json/index.json` and `claims/json/<slug>.json`) backed by [JSON Schema v1](https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v1.json).
 - **Spec-first lifecycle**: track planned work with `@claim(status="todo")` (strict expected-failure that fails with `XPASS` the instant an implementation starts passing), `@claim(status="skipped")`, per-parameter `pytest.param(..., marks=claim(status="todo"))`, and pytest 9 `subtests`.
 - **Fail-closed safety**: eagerly redacts sensitive keys and `masked(...)` values on test workers before `TestReport.user_properties`, scrubs local paths and hostile Unicode, neutralizes active HTML/Markdown injection at render time, confines output paths inside the repo root, and skips all disk writes on partial runs.
 - **Strictly typed and fast**: zero runtime dependencies beyond `pytest>=9.0`, native `pytest -m claims` selection, `--claims-preview` for single-file authoring, full `pytest-xdist` controller aggregation, `dprint`-clean formatting, and strict `ty` compatibility with zero ignore overrides.
@@ -139,7 +141,7 @@ CLI flags override `pyproject.toml` defaults:
 
 ## JSON Schema
 
-Every JSON file follows [src/pytest_claims/schemas/v1.json](src/pytest_claims/schemas/v1.json) (`schema_version: 1`, strict RFC 8259, sorted keys, 2-space indent; accessible at runtime via `pytest_claims.schema_path()`):
+Every JSON file follows [v1.json](https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v1.json) (`schema_version: 1`, strict RFC 8259, sorted keys, 2-space indent; accessible at runtime via `pytest_claims.schema_path()`):
 
 - **`claims/json/index.json`**: `schema_version`, `formats`, overall `counts`, `modules` (`slug`, `title`, `summary`, `json`, optional `markdown`, `counts`), `open_items` (`broken` and `todo` entries with stable anchors), and `tags` (cross-module count rollups).
 - **`claims/json/<slug>.json`**: `schema_version`, `slug`, `title`, `description`, `counts`, and `claims` (`id`, `id_explicit`, `title`, `summary`, `section`, optional `section_description`, `declared_status`, `status`, `tags`, `qualname`, `source`, optional `omitted_cases`, and `cases[]` holding `params`, `status`, `steps`, `records`, and `reason`).
@@ -152,3 +154,7 @@ mise run test
 mise run claims
 mise run all
 ```
+
+---
+
+[Live Claims Example](https://github.com/fmind/pytest-claims/tree/main/claims) | [JSON Schema](https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v1.json) | [Changelog](https://github.com/fmind/pytest-claims/blob/main/CHANGELOG.md) | [License](https://github.com/fmind/pytest-claims/blob/main/LICENSE)
