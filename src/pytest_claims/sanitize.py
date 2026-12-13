@@ -37,7 +37,7 @@ MIN_TRANSIENT_SECRET_LEN = 4
 VALID_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
 VALID_SLUG_RE = re.compile(r"\A[a-z0-9-]+\Z")
 GENERATED_FILE_RE = re.compile(r"\A(?:README\.md|json/index\.json|[a-z0-9-]+\.md|json/[a-z0-9-]+\.json)\Z")
-RESERVED_SLUGS: frozenset[str] = frozenset({"index", "readme"})
+RESERVED_SLUGS: frozenset[str] = frozenset({"context", "index", "readme"})
 
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")

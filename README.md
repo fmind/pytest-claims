@@ -19,7 +19,7 @@ Acceptance suites often drift from written specs, or rely on heavy HTML report s
 - **Fail-closed safety**: Redact secrets, local paths, and hostile Unicode eagerly on test workers before reports are aggregated, neutralize Markdown and HTML injection at render time, confine output paths inside the repo root, and skip writes on partial runs.
 - **Strictly typed and deterministic**: Full `pytest-xdist` controller aggregation, clean diff-friendly Markdown, byte-identical output under `pytest-randomly`, and PEP 561 (`py.typed`) inline types.
 
-See this repository's own generated [claims/README.md](https://github.com/fmind/pytest-claims/blob/main/claims/README.md) for a live example.
+See this repository's own generated [claims/README.md](https://github.com/fmind/pytest-claims/blob/main/claims/README.md) and hand-written [claims/CONTEXT.md](https://github.com/fmind/pytest-claims/blob/main/claims/CONTEXT.md) for a live example.
 
 ## Quick Start
 
@@ -148,6 +148,7 @@ claims_root = "tests/claims"
 claims_dir = "claims"
 claims_formats = ["markdown", "json"]
 claims_source_lines = false
+claims_forbid_fixtures = []
 ```
 
 CLI flags override `pyproject.toml` defaults:
@@ -169,6 +170,14 @@ Every JSON file follows [JSON Schema v1](https://github.com/fmind/pytest-claims/
 
 - **`claims/json/index.json`**: Repo-wide counts, module summaries, cross-module tag rollups, and open `broken`/`todo` items with stable Markdown anchors.
 - **`claims/json/<slug>.json`**: Module metadata and counts alongside each claim's status, source location, tags, parameters, recorded steps, and structured facts.
+
+## Best Practices
+
+- **Keep each `@claim` local and falsifiable**: Put one promised behavior or paired refusal per claim, explain its local "why" in the PEP 257 docstring, and pair happy-path rules with negative boundary checks.
+- **Use `claims/CONTEXT.md` for global context**: Keep cross-claim mental models (system boundaries, data flow, agreed assumptions, non-goals, and durable "why" decisions) in a hand-written `claims/CONTEXT.md`, which `--claims` pruning never touches and `claims/README.md` links automatically when present as a regular file (`context` is reserved alongside `index` and `readme` to prevent collisions on case-insensitive filesystems).
+- **Freeze claims before autonomous coding**: Commit failing `@claim(status="todo", reason="...")` assertions first, then inspect `git diff -- tests/claims/` per claim after an autonomous run to confirm only `status="todo"` lines were removed and assertions were not weakened.
+- **Prevent hardcoding on high-risk claims**: Combine `@claim` with Hypothesis `@given`, differential oracles, or `RuleBasedStateMachine` (calling `record(...)` once outside `@rule` for deterministic output) so inputs cannot be hardcoded.
+- **Review `claims/` diffs first**: Start PR reviews with `git diff main -- claims/` and `claims/CONTEXT.md` to verify behavioral changes and catch comprehension drift before reading implementation hunks.
 
 ## When Not to Use
 

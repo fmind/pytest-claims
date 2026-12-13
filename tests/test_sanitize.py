@@ -312,6 +312,8 @@ def test_slug_and_id_derivation_and_reserved_rejection() -> None:
     assert derive_claim_id("api-auth", "test_jwt_expiry") == "API-AUTH-JWT-EXPIRY"
 
     with pytest.raises(ValueError, match="reserved"):
+        derive_module_slug(Path("test_context.py"))
+    with pytest.raises(ValueError, match="reserved"):
         derive_module_slug(Path("test_index.py"))
     with pytest.raises(ValueError, match="reserved"):
         derive_module_slug(Path("test_readme.py"))
@@ -347,6 +349,14 @@ def test_read_owned_files_rejects_tampered_index_symlinks_and_version_mismatch(t
     # Traversal entry inside modules must fail closed.
     (json_dir / "index.json").write_text(
         json.dumps({"schema_version": 1, "modules": [{"slug": "../pyproject"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid module slug"):
+        read_owned_files(claims_dir)
+
+    # Reserved context slug inside modules must fail closed so hand-written CONTEXT.md is never owned or pruned.
+    (json_dir / "index.json").write_text(
+        json.dumps({"schema_version": 1, "modules": [{"slug": "context"}]}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="Invalid module slug"):

@@ -18,10 +18,26 @@ from pytest_claims.sanitize import (
     VALID_SLUG_RE,
 )
 
+CONTEXT_MD_REL = "CONTEXT.md"
 INDEX_MD_REL = "README.md"
 INDEX_JSON_REL = "json/index.json"
 JSON_SUBDIR = "json"
 MAX_DIFF_LINES = 40
+
+
+def has_context_file(claims_dir: Path) -> bool:
+    """Return True when `<claims_dir>/CONTEXT.md` exists as a regular non-symlink file."""
+    try:
+        dir_st = os.lstat(claims_dir)
+    except OSError:
+        return False
+    if stat.S_ISLNK(dir_st.st_mode) or not stat.S_ISDIR(dir_st.st_mode):
+        return False
+    try:
+        st = os.lstat(claims_dir / CONTEXT_MD_REL)
+    except OSError:
+        return False
+    return not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode)
 
 
 class SchemaVersionMismatchError(RuntimeError):

@@ -68,6 +68,7 @@ from pytest_claims.storage import (
     JSON_SUBDIR,
     check_claims_dir_with_diff,
     confine_subdir,
+    has_context_file,
     write_claims_dir,
 )
 
@@ -479,13 +480,33 @@ def _case_sort_key(case: CaseRecord) -> tuple[str, str, str, str, str]:
     return (case.canonical_params_key(), case.status, case.reason or "", steps_key, recs_key)
 
 
+def _parse_forbidden_fixtures(raw: object) -> frozenset[str]:
+    if raw is None:
+        return frozenset()
+    if isinstance(raw, str):
+        tokens = [part.strip() for part in raw.replace(",", "\n").splitlines() if part.strip()]
+    elif isinstance(raw, Sequence):
+        tokens = [part.strip() for entry in raw for part in str(entry).replace(",", "\n").splitlines() if part.strip()]
+    else:
+        msg = f"Invalid claims_forbid_fixtures configuration: {raw!r}; expected list of fixture names"
+        raise pytest.UsageError(msg)
+    return frozenset(tokens)
+
+
 class _AlwaysOnLifecyclePlugin:
     """Lightweight always-on plugin validating `@claim` placement and translating `todo`/`skipped`."""
 
-    def __init__(self, config: pytest.Config, *, reporting_enabled: bool) -> None:
+    def __init__(
+        self,
+        config: pytest.Config,
+        *,
+        reporting_enabled: bool,
+        forbid_fixtures: frozenset[str] = frozenset(),
+    ) -> None:
         self.config = config
         self.raw_rootpath = Path(config.rootpath)
         self.reporting_enabled = reporting_enabled
+        self.forbid_fixtures = forbid_fixtures
         self._resolved_claims_root: Path | None = None
 
     def _get_claims_root(self) -> tuple[str, Path]:
@@ -507,6 +528,18 @@ class _AlwaysOnLifecyclePlugin:
     ) -> None:
         del session, config
         for item in items:
+            if self.forbid_fixtures:
+                _, claims_root = self._get_claims_root()
+                if item.path.resolve().is_relative_to(claims_root):
+                    fixturenames = set(getattr(item, "fixturenames", ()))
+                    forbidden = sorted(fixturenames & self.forbid_fixtures)
+                    if forbidden:
+                        joined = ", ".join(forbidden)
+                        msg = (
+                            f"Claim test {item.nodeid} uses forbidden fixture(s): {joined}; "
+                            "remove them or update claims_forbid_fixtures"
+                        )
+                        raise pytest.UsageError(msg)
             parsed = _parse_claim_mark(item)
             if not parsed.has_mark:
                 continue
@@ -1133,7 +1166,7 @@ class ClaimsReporter:
     def _build_output_files(self, modules: Sequence[ModuleReport], index: IndexReport) -> dict[str, str]:
         files: dict[str, str] = {}
         if "markdown" in self.formats:
-            files[INDEX_MD_REL] = render_index_markdown(index)
+            files[INDEX_MD_REL] = render_index_markdown(index, has_context=has_context_file(self.claims_dir))
             for mod in modules:
                 files[f"{mod.slug}.md"] = render_module_markdown(
                     mod, rootpath=self.rootpath, claims_dir=self.claims_dir
@@ -1174,7 +1207,9 @@ class ClaimsReporter:
             f"{counts.skipped} skipped, {counts.broken} broken; no files written)"
         )
         if len(modules) > 1:
-            self._summary_preview.append((INDEX_MD_REL, render_index_markdown(index)))
+            self._summary_preview.append(
+                (INDEX_MD_REL, render_index_markdown(index, has_context=has_context_file(self.claims_dir)))
+            )
         for mod in modules:
             rendered = render_module_markdown(mod, rootpath=self.rootpath, claims_dir=self.claims_dir)
             self._summary_preview.append((f"{mod.slug}.md", rendered))
@@ -1354,6 +1389,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         type="bool",
         default=False,
     )
+    parser.addini(
+        "claims_forbid_fixtures",
+        "Fixture names forbidden inside claim tests (e.g. monkeypatch).",
+        type="linelist",
+        default=[],
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -1396,9 +1437,11 @@ def pytest_configure(config: pytest.Config) -> None:
         msg = "--claims-draft cannot be combined with --claims-preview"
         raise pytest.UsageError(msg)
 
+    forbid_fixtures = _parse_forbidden_fixtures(config.getini("claims_forbid_fixtures"))
+
     if not config.pluginmanager.has_plugin("pytest-claims-lifecycle"):
         config.pluginmanager.register(
-            _AlwaysOnLifecyclePlugin(config, reporting_enabled=enabled),
+            _AlwaysOnLifecyclePlugin(config, reporting_enabled=enabled, forbid_fixtures=forbid_fixtures),
             name="pytest-claims-lifecycle",
         )
 

@@ -251,6 +251,38 @@ def _render_single_case(case: CaseRecord) -> list[str]:
     return lines
 
 
+def _render_parametrized_case_details(cases: tuple[CaseRecord, ...], *, omitted_cases: int) -> list[str]:
+    rendered = [
+        (case, _render_steps_block(case.steps), _render_records(case.records) if case.records else []) for case in cases
+    ]
+    non_empty = [(case, steps, recs) for case, steps, recs in rendered if steps or recs]
+    if not non_empty:
+        return []
+    first_steps, first_recs = non_empty[0][1], non_empty[0][2]
+    if (
+        omitted_cases == 0
+        and len(cases) > 1
+        and len(non_empty) == len(cases)
+        and all(steps == first_steps and recs == first_recs for _, steps, recs in non_empty[1:])
+    ):
+        shared: list[str] = []
+        if first_steps:
+            shared.extend(["", *first_steps])
+        if first_recs:
+            shared.extend(["", *first_recs])
+        return shared
+    lines: list[str] = []
+    for case, step_lines, rec_lines in non_empty:
+        label_parts = [f"{key}={_format_value_display(val)}" for key, val in case.params]
+        case_label = ", ".join(label_parts) if label_parts else case.status
+        lines.extend(["", f"Case {format_code_span(case_label)}:"])
+        if step_lines:
+            lines.extend(["", *step_lines])
+        if rec_lines:
+            lines.extend(["", *rec_lines])
+    return lines
+
+
 def _render_parametrized_cases(cases: tuple[CaseRecord, ...], *, omitted_cases: int = 0) -> list[str]:
     param_keys = sorted({key for case in cases for key, _ in case.params})
     has_reasons = any(case.reason and case.status in ("todo", "skipped", "broken") for case in cases)
@@ -274,18 +306,7 @@ def _render_parametrized_cases(cases: tuple[CaseRecord, ...], *, omitted_cases: 
     lines = ["", *_render_table(headers, rows)]
     if omitted_cases > 0:
         lines.extend(["", f"... and {omitted_cases} more case(s) omitted."])
-    for case in cases:
-        step_lines = _render_steps_block(case.steps)
-        rec_lines = _render_records(case.records) if case.records else []
-        if not step_lines and not rec_lines:
-            continue
-        label_parts = [f"{key}={_format_value_display(val)}" for key, val in case.params]
-        case_label = ", ".join(label_parts) if label_parts else case.status
-        lines.extend(["", f"Case {format_code_span(case_label)}:"])
-        if step_lines:
-            lines.extend(["", *step_lines])
-        if rec_lines:
-            lines.extend(["", *rec_lines])
+    lines.extend(_render_parametrized_case_details(cases, omitted_cases=omitted_cases))
     return lines
 
 
@@ -296,6 +317,8 @@ def _render_overview_table(
     rootpath: Path,
     claims_dir: Path,
 ) -> list[str]:
+    has_sections = any(claim.section is not None for claim in claims)
+    headers = ["Status", "Section", "Claim", "Source"] if has_sections else ["Status", "Claim", "Source"]
     rows: list[list[str]] = []
     for claim in claims:
         status_cell = _format_status(claim.status)
@@ -306,8 +329,12 @@ def _render_overview_table(
         source_cell = _format_source_markdown_link(
             claim.source, rootpath=rootpath, claims_dir=claims_dir, in_table=True
         )
-        rows.append([status_cell, claim_cell, source_cell])
-    return ["## Overview", "", *_render_table(["Status", "Claim", "Source"], rows)]
+        if has_sections:
+            section_cell = escape_md_table_cell(claim.section) if claim.section is not None else ""
+            rows.append([status_cell, section_cell, claim_cell, source_cell])
+        else:
+            rows.append([status_cell, claim_cell, source_cell])
+    return ["## Overview", "", *_render_table(headers, rows)]
 
 
 def _render_claim(claim: ClaimRecord, *, heading_level: str, rootpath: Path, claims_dir: Path) -> list[str]:
@@ -354,9 +381,12 @@ def render_module_markdown(report: ModuleReport, *, rootpath: Path, claims_dir: 
     return "\n".join(lines) + "\n"
 
 
-def render_index_markdown(report: IndexReport) -> str:
+def render_index_markdown(report: IndexReport, *, has_context: bool = False) -> str:
     """Render deterministic, `dprint`-clean GFM for `claims/README.md`."""
-    lines = ["# Claims", "", *_render_counts_table(report.counts)]
+    lines = ["# Claims"]
+    if has_context:
+        lines.extend(["", "See [CONTEXT.md](CONTEXT.md) for background context and agreed assumptions."])
+    lines.extend(["", *_render_counts_table(report.counts)])
     if report.modules:
         has_summary = any(mod.summary for mod in report.modules)
         if has_summary:

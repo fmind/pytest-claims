@@ -1996,3 +1996,216 @@ def test_schema_path_returns_packaged_v1_schema() -> None:
                 "title": "Bad",
             }
         )
+
+
+def test_overview_includes_section_column_only_when_sections_exist(pytester: pytest.Pytester) -> None:
+    _write_file(
+        pytester.path,
+        "tests/claims/test_flat.py",
+        '''"""Flat Module"""
+
+from pytest_claims import claim
+
+
+@claim(id="FLAT-01")
+def test_flat_claim() -> None:
+    """Flat claim stays three-column."""
+    assert True
+''',
+    )
+    _write_file(
+        pytester.path,
+        "tests/claims/test_sectioned.py",
+        '''"""Sectioned Module"""
+
+from pytest_claims import claim
+
+
+@claim(id="SEC-TOP")
+def test_top_level() -> None:
+    """Unsectioned claim appears with blank section cell."""
+    assert True
+
+
+class TestAuth:
+    """Auth Rules"""
+
+    @claim(id="SEC-AUTH")
+    def test_auth_rule(self) -> None:
+        """Sectioned claim shows its section name."""
+        assert True
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    res.assert_outcomes(passed=3)
+
+    flat_md = (pytester.path / "claims" / "flat.md").read_text(encoding="utf-8")
+    sec_md = (pytester.path / "claims" / "sectioned.md").read_text(encoding="utf-8")
+
+    assert "| Status | Claim | Source |" in flat_md or "| Status        | Claim" in flat_md
+    assert "| Section" not in flat_md
+    assert "Section" in sec_md.split("## Overview", 1)[1].split("\n\n", 2)[1]
+    assert "| [implemented] | Auth Rules | [SEC-AUTH:" in sec_md
+    assert "| [implemented] |            | [SEC-TOP:" in sec_md
+    _assert_dprint_clean(pytester.path)
+
+
+def test_index_auto_links_regular_context_md_and_ignores_symlink(pytester: pytest.Pytester) -> None:
+    _write_file(
+        pytester.path,
+        "tests/claims/test_alpha.py",
+        '''"""Alpha"""
+
+from pytest_claims import claim
+
+
+@claim(id="ALPHA-1")
+def test_alpha() -> None:
+    """Alpha behavior."""
+    assert True
+''',
+    )
+    _write_file(
+        pytester.path,
+        "tests/claims/test_beta.py",
+        '''"""Beta"""
+
+from pytest_claims import claim
+
+
+@claim(id="BETA-1")
+def test_beta() -> None:
+    """Beta behavior."""
+    assert True
+''',
+    )
+
+    first = pytester.runpytest("tests/claims", "--claims")
+    first.assert_outcomes(passed=2)
+    index_without = (pytester.path / "claims" / "README.md").read_text(encoding="utf-8")
+    assert "CONTEXT.md" not in index_without
+
+    _write_file(pytester.path, "claims/CONTEXT.md", "# Context\n\nShared operational budgets.\n")
+    second = pytester.runpytest("tests/claims", "--claims")
+    second.assert_outcomes(passed=2)
+    index_with = (pytester.path / "claims" / "README.md").read_text(encoding="utf-8")
+    assert "[CONTEXT.md](CONTEXT.md)" in index_with
+    assert (pytester.path / "claims" / "CONTEXT.md").read_text(encoding="utf-8") == (
+        "# Context\n\nShared operational budgets.\n"
+    )
+    _assert_dprint_clean(pytester.path)
+
+    # `--claims-check` and `--claims-preview` stay consistent with CONTEXT.md.
+    check = pytester.runpytest("tests/claims", "--claims-check")
+    check.assert_outcomes(passed=2)
+    preview = pytester.runpytest("tests/claims", "--claims-preview")
+    preview.assert_outcomes(passed=2)
+    assert "[CONTEXT.md](CONTEXT.md)" in preview.stdout.str()
+
+    # Symlinked CONTEXT.md is ignored (never followed).
+    outside = _write_file(pytester.path, "outside.md", "# Outside\n")
+    (pytester.path / "claims" / "CONTEXT.md").unlink()
+    (pytester.path / "claims" / "CONTEXT.md").symlink_to(outside)
+    third = pytester.runpytest("tests/claims", "--claims")
+    third.assert_outcomes(passed=2)
+    index_symlink = (pytester.path / "claims" / "README.md").read_text(encoding="utf-8")
+    assert "CONTEXT.md" not in index_symlink
+
+
+def test_claims_forbid_fixtures_blocks_claims_only_even_without_reporting(pytester: pytest.Pytester) -> None:
+    _write_file(
+        pytester.path,
+        "pyproject.toml",
+        """[tool.pytest]
+claims_forbid_fixtures = ["monkeypatch", "offline"]
+""",
+    )
+    _write_file(
+        pytester.path,
+        "tests/test_unit.py",
+        """def test_unit_can_monkeypatch(monkeypatch) -> None:
+    monkeypatch.setenv("EXAMPLE_VAR", "1")
+    assert True
+""",
+    )
+    _write_file(
+        pytester.path,
+        "tests/claims/test_clean.py",
+        '''"""Clean"""
+
+from pytest_claims import claim
+
+
+@claim(id="CLEAN-1")
+def test_clean() -> None:
+    """Clean black-box claim."""
+    assert True
+''',
+    )
+
+    ok = pytester.runpytest()
+    ok.assert_outcomes(passed=2)
+
+    _write_file(
+        pytester.path,
+        "tests/claims/test_bad.py",
+        '''"""Bad"""
+
+from pytest_claims import claim
+
+
+@claim(id="BAD-1")
+def test_bad(monkeypatch) -> None:
+    """Uses forbidden fixture."""
+    monkeypatch.setenv("NOPE", "1")
+''',
+    )
+    blocked = pytester.runpytest()
+    assert blocked.ret == pytest.ExitCode.USAGE_ERROR
+    assert "forbidden fixture(s): monkeypatch" in blocked.stderr.str()
+
+
+def test_parametrized_cases_collapse_identical_steps_and_records_only(pytester: pytest.Pytester) -> None:
+    _write_file(
+        pytester.path,
+        "tests/claims/test_params.py",
+        '''"""Param Collapsing"""
+
+import pytest
+from pytest_claims import claim, record, step
+
+
+@claim(id="PARAM-SAME")
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_identical_details(mode: str) -> None:
+    """Identical steps and records across cases render once."""
+    with step("Run shared check"):
+        assert mode in ("auto", "legacy")
+    record(stderr_bytes=0)
+
+
+@claim(id="PARAM-DIFF")
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_distinct_details(mode: str) -> None:
+    """Distinct records keep per-case sections."""
+    with step("Run shared check"):
+        assert mode in ("auto", "legacy")
+    record(selected_mode=mode)
+''',
+    )
+
+    res = pytester.runpytest("tests/claims", "--claims")
+    res.assert_outcomes(passed=4)
+
+    md = (pytester.path / "claims" / "params.md").read_text(encoding="utf-8")
+    diff_block = md.split("## PARAM-DIFF", 1)[1].split("## PARAM-SAME", 1)[0]
+    same_block = md.split("## PARAM-SAME", 1)[1]
+
+    assert "Case `mode=" not in same_block
+    assert same_block.count("- [x] Run shared check") == 1
+    assert same_block.count("- `stderr_bytes`: `0`") == 1
+
+    assert "Case `mode=auto`:" in diff_block
+    assert "Case `mode=legacy`:" in diff_block
+    assert diff_block.count("- [x] Run shared check") == 2
+    _assert_dprint_clean(pytester.path)
