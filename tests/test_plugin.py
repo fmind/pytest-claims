@@ -2209,3 +2209,36 @@ def test_distinct_details(mode: str) -> None:
     assert "Case `mode=legacy`:" in diff_block
     assert diff_block.count("- [x] Run shared check") == 2
     _assert_dprint_clean(pytester.path)
+
+
+def test_readme_quickstart_executes_and_matches_generated_markdown(pytester: pytest.Pytester) -> None:
+    readme_text = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    py_match = re.search(r"```python\n(# tests/claims/test_rbac\.py\n.*?)```", readme_text, re.DOTALL)
+    md_match = re.search(r"### Generated Markdown.*?```markdown\n(.*?)```", readme_text, re.DOTALL)
+    assert py_match is not None, "Missing Quick Start Python example in README.md"
+    assert md_match is not None, "Missing Generated Markdown excerpt in README.md"
+
+    _write_file(pytester.path, "tests/claims/test_rbac.py", py_match.group(1))
+
+    gen = pytester.runpytest("tests/claims", "--claims")
+    gen.assert_outcomes(passed=2, xfailed=2)
+    assert gen.ret == pytest.ExitCode.OK
+
+    rbac_md = (pytester.path / "claims" / "rbac.md").read_text(encoding="utf-8")
+    assert md_match.group(1).strip() in rbac_md
+
+    index_data = json.loads((pytester.path / "claims" / "json" / "index.json").read_text(encoding="utf-8"))
+    rbac_data = json.loads((pytester.path / "claims" / "json" / "rbac.json").read_text(encoding="utf-8"))
+    _assert_matches_v1_schema(index_data, kind="index")
+    _assert_matches_v1_schema(rbac_data, kind="module")
+
+    for args in (
+        ("--claims-check",),
+        ("tests/claims", "--claims-check"),
+        ("-m", "claims", "--claims-check"),
+        ("tests/claims/test_rbac.py", "-k", "test_rbac_admin", "--claims-preview"),
+    ):
+        res = pytester.runpytest(*args)
+        assert res.ret == pytest.ExitCode.OK, f"README command failed ({args}): {res.stdout.str()}\n{res.stderr.str()}"
+
+    _assert_dprint_clean(pytester.path)
