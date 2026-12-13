@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.2] - 2026-12-13
+
+### Added
+
+- Add `claims_forbid_fixtures` (`pyproject.toml` `[tool.pytest]`) to fail collection with `UsageError` when claim tests under `claims_root` request forbidden fixtures such as `monkeypatch`, even on plain `pytest` runs without `--claims`.
+- Reserve the `context` module slug alongside `index` and `readme`, and automatically link a regular non-symlink `claims/CONTEXT.md` from `claims/README.md` when present.
+- Include an optional `Section` column in `## Overview` tables whenever a module defines class sections, keeping flat modules at three columns.
+
+### Changed
+
+- Collapse identical `Steps` and `Records` once across parametrized cases (when no cases are omitted) instead of repeating verbatim per-case sections.
+
 ## [0.1.1] - 2026-12-13
 
 ### Fixed
