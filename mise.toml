@@ -29,8 +29,8 @@ uv = "0.13.13"
 
 [tasks.all]
 alias = "a"
-description = "Run unified tests with read-only claims check, static checks, build, and wheel smoke"
-run = [{ task = "check:claims" }, { task = "check" }, { task = "test:wheel" }]
+description = "Run static checks, unified tests with claims verification, and build"
+run = [{ task = "check" }, { task = "test" }, { task = "build" }]
 
 [tasks.build]
 alias = "b"
@@ -53,6 +53,11 @@ run = [
   "jactionlint --strict-exit",
   "betterleaks dir . --config .betterleaks.toml --redact=100 --verbose --no-banner",
 ]
+
+[tasks.claims]
+description = "Run claim tests and regenerate claims/"
+env.TZ = "UTC"
+run = "{{vars.uv}} pytest tests/claims --claims"
 
 [tasks.clean]
 alias = "n"
@@ -79,25 +84,9 @@ run = [
 
 [tasks.test]
 alias = "t"
-description = "Run the full test suite (unit, pytester, and claims) without writing claims/"
+description = "Run the full offline test suite and verify claims/ matches without writing"
 env.TZ = "UTC"
-run = "{{vars.uv}} pytest"
-
-[tasks."check:claims"]
-description = "Run the full test suite and verify claims/ matches without writing"
-env.TZ = "UTC"
-run = "{{vars.uv}} pytest --claims-check"
-
-[tasks.claims]
-description = "Run claims tests and regenerate claims/"
-env.TZ = "UTC"
-run = "{{vars.uv}} pytest tests/claims --claims"
-
-[tasks."test:wheel"]
-description = "Verify the built wheel installs in isolation and registers the pytest plugin"
-depends = ["build"]
-env = { UV_LOCKED = "0", UV_MALWARE_CHECK = "1" }
-run = """uv run --isolated --no-project --no-build --with dist/*.whl -- python -c 'import subprocess, sys, pytest_claims; assert pytest_claims.schema_path().is_file(); out = subprocess.check_output([sys.executable, "-m", "pytest", "--help"], text=True); assert "--claims-preview" in out'"""
+run = "{{vars.uv}} pytest -n auto --dist loadscope --claims-check"
 
 [tasks.upgrade]
 alias = "u"

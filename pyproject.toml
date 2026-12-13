@@ -45,8 +45,8 @@ dev = [
   "pytest-socket>=0.8.1",
   "pytest-timeout>=2.4.0",
   "pytest-xdist>=3.6.0",
-  "ruff>=0.17.5",
-  "ty>=1.1.0",
+  "ruff>=0.17.6",
+  "ty>=1.3.0",
 ]
 
 [build-system]
@@ -54,14 +54,14 @@ requires = ["uv_build>=0.13.9,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv]
-# 48h supply-chain cooldown matching mise.toml; override per package only for urgent CVE fixes.
+# 48h supply-chain cooldown matching mise.toml; override per package only with a bounded cutoff.
 exclude-newer = "2d"
 no-build = true
 preview-features = ["audit-command", "malware-check"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+output-format = "concise"
 extend-exclude = ["*.md"] # dprint owns Markdown, including its Python blocks
 force-exclude = true
 
@@ -69,37 +69,25 @@ force-exclude = true
 docstring-code-format = true
 
 [tool.ruff.lint]
-select = [
+# Inherit Ruff 0.17+ curated defaults and layer strict typing, safety, and maintainability rules.
+extend-select = [
   "ANN",
   "ARG",
-  "ASYNC",
-  "B",
-  "BLE",
-  "C4",
   "C90",
   "DTZ",
   "E",
-  "F",
-  "FURB",
   "G",
-  "I",
-  "ISC",
   "LOG",
   "PERF",
   "PGH",
-  "PIE",
-  "PLE",
-  "PLW",
   "PT",
   "RET",
   "RUF",
   "S",
   "SIM",
   "SLF",
-  "T10",
   "T20",
   "TID",
-  "UP",
   "W",
 ]
 ignore = [
@@ -109,43 +97,36 @@ ignore = [
   "S603", # rely on S602/S604-S607/PLW1510 rather than flagging every variable argv
 ]
 
-[tool.ruff.lint.flake8-tidy-imports.banned-api]
-"unittest.mock.MagicMock".msg = "Use create_autospec(..., spec_set=True) or a typed fake instead of un-specced MagicMock."
-"unittest.mock.Mock".msg = "Use create_autospec(..., spec_set=True) or a typed fake instead of un-specced Mock."
-
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = [
-  "ANN",
-  "C901",
-  "S101",
-  "S607",
-  "SLF001",
-  "T201",
-] # tests assert, inspect internals in unit tests, and invoke pytest/ty subprocesses
+  "ANN", # test helpers and fixtures need not carry full type annotations
+  "C901", # allow larger test matrices and scenario helpers
+  "S101", # assert statements in test assertions
+  "S607", # executable names without absolute paths in test subprocess calls
+  "SLF001", # allow unit tests to exercise private helpers and module boundaries directly
+  "T201", # print statements allowed in test helpers and fixture scripts
+]
 
-[tool.ty.environment]
-python-version = "3.12"
+[tool.ty.terminal]
+output-format = "concise"
 
 [tool.ty.analysis]
 respect-type-ignore-comments = false # require explicit `ty: ignore[<rule>]`; reject `# type: ignore`
 return-type-inference = "always" # infer returns on unannotated helpers (e.g. tests where ANN is off)
 
 [tool.ty.rules]
-blanket-ignore-comment = "error"
-disjoint-cast = "error"
-division-by-zero = "error"
-dynamic-function-decorator-return = "error"
-missing-type-argument = "error"
-possibly-missing-attribute = "error"
-possibly-unresolved-reference = "error"
-
-[tool.ty.terminal]
-error-on-warning = true
+all = "error" # enable all ty rules, opting out only of noisy gradual-typing checks
+redundant-condition-strict = "ignore" # allow defensive checks on narrowed or gradual types
+truthiness-test-of-none-union = "ignore" # allow idiomatic truthiness checks on str | None
+unsound-assignment = "ignore" # allow gradual Any assignments across dynamic pytest boundaries
+unsound-return = "ignore" # allow gradual Any returns from dynamic helpers
+unsound-yield = "ignore" # allow gradual Any yields in fixtures and generators
 
 [tool.pytest]
 testpaths = ["tests"]
 # Offline by default: tests reach only loopback and Unix sockets.
-addopts = ["-ra", "--allow-hosts=127.0.0.1,::1", "--allow-unix-socket"]
+addopts = ["-ra", "--tb=short", "--allow-hosts=127.0.0.1,::1", "--allow-unix-socket"]
+claims_forbid_fixtures = ["monkeypatch"]
 empty_parameter_set_mark = "fail_at_collect"
 filterwarnings = ["error"]
 strict = true

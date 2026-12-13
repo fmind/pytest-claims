@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
+from typing import override
 from urllib.parse import quote
 
 from pytest_claims.models import JsonScalar, JsonValue
@@ -118,6 +119,7 @@ class MaskedValue:
 
     raw: object
 
+    @override
     def __repr__(self) -> str:
         return "masked('***')"
 

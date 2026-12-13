@@ -175,7 +175,7 @@ def _owned_files_from_modules(
     for entry in raw_modules:
         if not isinstance(entry, dict):
             msg = f"Invalid module entry in claims/json/index.json: {entry!r}"
-            raise ValueError(msg)
+            raise ValueError(msg)  # noqa: TRY004  # untrusted JSON schema validation, not caller type error
         raw_slug = entry.get("slug")
         if not isinstance(raw_slug, str) or not VALID_SLUG_RE.fullmatch(raw_slug) or raw_slug in RESERVED_SLUGS:
             msg = f"Invalid module slug in claims/json/index.json: {raw_slug!r}"
@@ -256,7 +256,7 @@ def read_owned_files(claims_dir: Path, *, allow_supported_versions: bool = True)
     raw_modules = parsed.get("modules")
     if not isinstance(raw_modules, list):
         msg = f"Missing modules list in {index_path}; refusing to overwrite or prune"
-        raise RuntimeError(msg)
+        raise RuntimeError(msg)  # noqa: TRY004  # untrusted JSON schema validation, not caller type error
     formats = _parse_owned_formats(parsed.get("formats"), index_path)
     return _owned_files_from_modules(raw_modules, claims_resolved, include_markdown=("markdown" in formats))
 

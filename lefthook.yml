@@ -20,5 +20,7 @@ pre-commit:
       run: betterleaks git --staged --redact=100 --verbose --no-banner
 pre-push:
   jobs:
-    - name: run all
-      run: mise run all
+    - name: run check
+      run: mise run check
+    - name: run test
+      run: mise run test

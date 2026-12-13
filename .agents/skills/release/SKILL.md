@@ -13,7 +13,7 @@ The CD workflow owns PyPI Trusted Publishing, PEP 740 provenance, and GitHub Rel
 
 ### 1. Bump version and changelog
 
-- Check the current published version on PyPI first (if already published).
+- Check the current published version on PyPI first.
 - Run `uv version` to update `pyproject.toml` and `uv.lock`.
 - Prepend a curated `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md` without running `git-cliff -o`.
 - Note any breaking API, schema, or Python floor changes in `README.md`.
@@ -26,7 +26,7 @@ uv version X.Y.Z
 
 - Run the full offline gate and Python 3.12 compatibility check with zero warnings.
 - Commit release metadata only as `chore(release): vX.Y.Z` and push to `main`.
-- Wait for the CI workflow (Linux gate, Python 3.12, macOS) to pass on that exact commit before tagging.
+- Wait for all CI jobs on that exact commit to pass before tagging.
 
 ```bash
 mise run all
@@ -47,7 +47,7 @@ git push origin refs/tags/vX.Y.Z
 
 - Confirm the peeled tag matches `HEAD`.
 - Confirm the release and PEP 740 provenance appear on PyPI for `pytest-claims`.
-- Confirm the GitHub Release and verify its artifact attestations.
+- Confirm the immutable GitHub Release and verify its artifact attestations.
 - Install the published package in an isolated `uv` environment and verify the plugin registers cleanly.
 - On a transient CD failure, rerun only failed jobs (PyPI upload skips existing files).
 
@@ -58,7 +58,7 @@ for f in "$tmp"/*.whl "$tmp"/*.tar.gz; do
   gh attestation verify "$f" -R fmind/pytest-claims
 done
 rm -rf "$tmp"
-uv run --isolated --no-project --refresh --with "pytest-claims==X.Y.Z" --with pytest -- pytest --help | grep -q -- --claims-preview
+uv run --isolated --no-project --refresh --with "pytest-claims==X.Y.Z" -- pytest --help | grep -q -- --claims-preview
 # on transient CD failure:
 gh run rerun <run-id> --failed
 ```
