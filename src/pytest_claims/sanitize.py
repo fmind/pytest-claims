@@ -10,7 +10,7 @@ import re
 import tempfile
 import textwrap
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,6 +206,37 @@ def _path_string_variants(path: Path) -> list[str]:
     return variants
 
 
+def _collect_cwd_forms(root_resolved: Path, cwd: Path | None) -> list[Path]:
+    base_cwd = cwd or Path.cwd()
+    resolved_cwd = base_cwd.resolve()
+    if resolved_cwd != root_resolved:
+        return []
+    cwd_forms = [base_cwd, resolved_cwd]
+    if pwd := os.environ.get("PWD"):
+        try:
+            pwd_path = Path(pwd)
+            if pwd_path.is_absolute() and pwd_path.resolve() == resolved_cwd:
+                cwd_forms.append(pwd_path)
+        except (OSError, ValueError):
+            pass
+    return cwd_forms
+
+
+def _collect_tmp_forms(
+    tmp_root: Path,
+    basetemp: Path | None,
+    test_tmp: Path | None,
+    protected: set[Path],
+) -> list[Path]:
+    tmp_roots = {tmp_root, tmp_root.resolve(), Path("/")}
+    tmp_forms: list[Path] = [tmp_root, tmp_root.resolve()]
+    if basetemp is not None:
+        tmp_forms.extend(_collect_basetemp_ancestors(basetemp, tmp_roots, protected))
+    if test_tmp is not None:
+        tmp_forms.extend([test_tmp, test_tmp.resolve()])
+    return tmp_forms
+
+
 class PathScrubber:
     """Deterministic longest-prefix scrubber for repo, home, and pytest temp paths."""
 
@@ -221,30 +252,12 @@ class PathScrubber:
         test_tmp: Path | None = None,
     ) -> None:
         root_resolved = rootpath.resolve()
-        base_cwd = cwd or Path.cwd()
-        resolved_cwd = base_cwd.resolve()
-        cwd_forms: list[Path] = []
-        if resolved_cwd == root_resolved:
-            cwd_forms.extend([base_cwd, resolved_cwd])
-            if pwd := os.environ.get("PWD"):
-                try:
-                    pwd_path = Path(pwd)
-                    if pwd_path.is_absolute() and pwd_path.resolve() == resolved_cwd:
-                        cwd_forms.append(pwd_path)
-                except (OSError, ValueError):
-                    pass
-
+        cwd_forms = _collect_cwd_forms(root_resolved, cwd)
         home_dir = home if home is not None else _safe_home()
-        tmp_root = tmpdir or Path(tempfile.gettempdir())
-        tmp_roots = {tmp_root, tmp_root.resolve(), Path("/")}
         protected = {Path("/"), rootpath, root_resolved}
         if home_dir is not None:
             protected.update({home_dir, home_dir.resolve()})
-        tmp_forms: list[Path] = [tmp_root, tmp_root.resolve()]
-        if basetemp is not None:
-            tmp_forms.extend(_collect_basetemp_ancestors(basetemp, tmp_roots, protected))
-        if test_tmp is not None:
-            tmp_forms.extend([test_tmp, test_tmp.resolve()])
+        tmp_forms = _collect_tmp_forms(tmpdir or Path(tempfile.gettempdir()), basetemp, test_tmp, protected)
 
         entries: list[tuple[Path, str, str]] = [
             (rootpath, "", "."),
@@ -391,6 +404,22 @@ def _record_secret_bytes(raw_bytes: bytes, secret_sink: set[str]) -> None:
         _record_secret_string(repr_body, secret_sink)
 
 
+def _record_secret_leaf(raw: object, secret_sink: set[str]) -> bool:
+    if isinstance(raw, str):
+        _record_secret_string(raw, secret_sink)
+        return True
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        _record_secret_bytes(bytes(raw), secret_sink)
+        return True
+    if isinstance(raw, Path):
+        _record_secret_string(raw.as_posix(), secret_sink)
+        raw_str = str(raw)
+        if raw_str != raw.as_posix():
+            _record_secret_string(raw_str, secret_sink)
+        return True
+    return False
+
+
 def _record_secret(
     raw: object,
     secret_sink: set[str] | None,
@@ -408,19 +437,20 @@ def _record_secret(
         _record_secret(raw.raw, secret_sink, depth=depth + 1, budget=budget)
     elif isinstance(raw, enum.Enum):
         _record_secret(raw.value, secret_sink, depth=depth + 1, budget=budget)
-    elif isinstance(raw, str):
-        _record_secret_string(raw, secret_sink)
-    elif isinstance(raw, (bytes, bytearray, memoryview)):
-        _record_secret_bytes(bytes(raw), secret_sink)
-    elif isinstance(raw, Path):
-        _record_secret_string(raw.as_posix(), secret_sink)
-        raw_str = str(raw)
-        if raw_str != raw.as_posix():
-            _record_secret_string(raw_str, secret_sink)
+    elif _record_secret_leaf(raw, secret_sink):
+        return
     elif isinstance(raw, (Mapping, Sequence, AbstractSet)):
         children = raw.values() if isinstance(raw, Mapping) else raw
         for child in children:
             _record_secret(child, secret_sink, depth=depth + 1, budget=budget)
+
+
+def _iter_harvest_children(value: object) -> Iterable[tuple[str | None, object]]:
+    if isinstance(value, Mapping):
+        return ((k if isinstance(k, str) else None, v) for k, v in value.items())
+    if isinstance(value, (list, tuple, AbstractSet)):
+        return ((None, item) for item in value)
+    return ()
 
 
 def harvest_secrets(
@@ -443,18 +473,10 @@ def harvest_secrets(
     if isinstance(value, MaskedValue) or (key is not None and should_mask_entry(key, value)):
         _record_secret(value, secret_sink, depth=depth, budget=budget)
         return
-    if isinstance(value, Mapping):
-        for raw_k, raw_v in value.items():
-            if budget[0] <= 0:
-                break
-            k_str = raw_k if isinstance(raw_k, str) else None
-            harvest_secrets(raw_v, secret_sink, key=k_str, depth=depth + 1, budget=budget)
-        return
-    if isinstance(value, (list, tuple, AbstractSet)):
-        for item in value:
-            if budget[0] <= 0:
-                break
-            harvest_secrets(item, secret_sink, depth=depth + 1, budget=budget)
+    for child_key, child_val in _iter_harvest_children(value):
+        if budget[0] <= 0:
+            break
+        harvest_secrets(child_val, secret_sink, key=child_key, depth=depth + 1, budget=budget)
 
 
 def _normalize_scalar(
@@ -670,6 +692,22 @@ def _count_preceding_backslashes(text: str, idx: int) -> int:
     return count
 
 
+def _find_closing_backticks(line: str, start: int, tick_len: int) -> int:
+    n = len(line)
+    search = start
+    while search < n:
+        if line[search] != "`":
+            search += 1
+            continue
+        cand_end = search
+        while cand_end < n and line[cand_end] == "`":
+            cand_end += 1
+        if cand_end - search == tick_len:
+            return search
+        search = cand_end
+    return -1
+
+
 def split_inline_code_spans(line: str) -> list[tuple[bool, str]]:
     """Linear CommonMark §6.1 scanner returning `(is_code_span, segment)` pairs."""
     segments: list[tuple[bool, str]] = []
@@ -684,25 +722,10 @@ def split_inline_code_spans(line: str) -> list[tuple[bool, str]]:
         while run_end < n and line[run_end] == "`":
             run_end += 1
         tick_len = run_end - idx
-
-        search = run_end
-        close_start = -1
-        while search < n:
-            if line[search] != "`":
-                search += 1
-                continue
-            cand_end = search
-            while cand_end < n and line[cand_end] == "`":
-                cand_end += 1
-            if cand_end - search == tick_len:
-                close_start = search
-                break
-            search = cand_end
-
+        close_start = _find_closing_backticks(line, run_end, tick_len)
         if close_start == -1:
             idx = run_end
             continue
-
         if idx > prose_start:
             segments.append((False, line[prose_start:idx]))
         close_end = close_start + tick_len
@@ -823,6 +846,31 @@ def sanitize_markdown_body(text: str) -> str:
     if open_fence is not None:
         out_lines.append(open_fence)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
+
+
+def _escape_md_inline_prose(text: str, *, at_start: bool) -> str:
+    out: list[str] = []
+    n = len(text)
+    for idx, ch in enumerate(text):
+        if ch == "_":
+            intraword = idx > 0 and idx + 1 < n and text[idx - 1].isalnum() and text[idx + 1].isalnum()
+            out.append(ch if intraword else "\\_")
+        elif ch == "#":
+            out.append("\\#" if at_start and not text[:idx].strip() else ch)
+        elif ch in "\\`[]<>!*~":
+            out.append(f"\\{ch}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def escape_md_item_text(text: str) -> str:
+    """Escape Markdown/HTML in bullet item text while preserving balanced inline code spans and mid-line `#`."""
+    cleaned = strip_html_comments(text)
+    return "".join(
+        seg if is_code else _escape_md_inline_prose(seg, at_start=(idx == 0))
+        for idx, (is_code, seg) in enumerate(split_inline_code_spans(cleaned))
+    )
 
 
 def escape_md_inline(text: str) -> str:

@@ -345,6 +345,26 @@ def format_check_diff(diffs_by_file: list[tuple[str, str, str]], *, max_lines: i
     return "\n".join(out)
 
 
+def _check_single_claim_file(
+    target: Path,
+    filename: str,
+    expected_str: str,
+    expected_bytes: bytes,
+) -> tuple[str | None, tuple[str, str, str] | None]:
+    exists, raw_bytes = _read_regular_bytes_nofollow(target, max_bytes=max(len(expected_bytes), MAX_INDEX_JSON_BYTES))
+    if not exists:
+        return f"missing: {filename}", None
+    if raw_bytes is None:
+        return f"outdated: {filename}", None
+    if raw_bytes == expected_bytes:
+        return None, None
+    try:
+        actual_str = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"outdated: {filename}", None
+    return f"outdated: {filename}", (filename, actual_str, expected_str)
+
+
 def check_claims_dir_with_diff(
     claims_dir: Path,
     rootpath: Path,
@@ -374,30 +394,15 @@ def check_claims_dir_with_diff(
     diffs: list[str] = []
     diff_pairs: list[tuple[str, str, str]] = []
     for filename in sorted(validated_names):
-        target = safe_dir / filename
-        expected_str = files[filename]
-        expected_bytes = expected_by_name[filename]
-        exists, raw_bytes = _read_regular_bytes_nofollow(
-            target, max_bytes=max(len(expected_bytes), MAX_INDEX_JSON_BYTES)
+        status_msg, diff_pair = _check_single_claim_file(
+            safe_dir / filename, filename, files[filename], expected_by_name[filename]
         )
-        if not exists:
-            diffs.append(f"missing: {filename}")
-            continue
-        if raw_bytes is None:
-            diffs.append(f"outdated: {filename}")
-            continue
-        if raw_bytes != expected_bytes:
-            diffs.append(f"outdated: {filename}")
-            try:
-                actual_str = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            diff_pairs.append((filename, actual_str, expected_str))
+        if status_msg is not None:
+            diffs.append(status_msg)
+        if diff_pair is not None:
+            diff_pairs.append(diff_pair)
 
-    for stale in sorted(owned_before - validated_names):
-        target = safe_dir / stale
-        if target.exists():
-            diffs.append(f"stale: {stale}")
+    diffs.extend(f"stale: {stale}" for stale in sorted(owned_before - validated_names) if (safe_dir / stale).exists())
 
     return diffs, format_check_diff(diff_pairs) if diff_pairs else ""
 

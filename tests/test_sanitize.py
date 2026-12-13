@@ -20,6 +20,7 @@ from pytest_claims.sanitize import (
     encode_md_link_path,
     escape_md_heading,
     escape_md_inline,
+    escape_md_item_text,
     escape_md_table_cell,
     format_code_span,
     harvest_secrets,
@@ -173,6 +174,18 @@ def test_format_code_span_and_escape_md_inline_rules() -> None:
     assert escape_md_inline("check user_id_1 and _italic_ and __bold__") == (
         "check user_id_1 and \\_italic\\_ and \\_\\_bold\\_\\_"
     )
+    assert escape_md_item_text("Run `fmind --no-color` with opt-in #L and user_id_1") == (
+        "Run `fmind --no-color` with opt-in #L and user_id_1"
+    )
+    assert escape_md_item_text("# Heading and `unmatched and ***") == ("\\# Heading and \\`unmatched and \\*\\*\\*")
+    hostile_item = escape_md_item_text(
+        "<!<!---->-- hidden --> <script>x</script> ![px](https://evil.example/p.png) [go](javascript:alert(1))"
+    )
+    assert "hidden" not in hostile_item
+    assert "<script>" not in hostile_item
+    assert "\\<script\\>" in hostile_item
+    assert "\\!\\[px\\]" in hostile_item
+    assert "\\[go\\]" in hostile_item
 
 
 def test_encode_md_link_path_percent_encodes_special_segments() -> None:
@@ -317,7 +330,7 @@ def test_confine_subdir_rejects_root_traversal_and_symlinks(tmp_path: Path) -> N
     repo.mkdir()
     outside.mkdir()
     link = repo / "linked_claims"
-    link.symlink_to(outside)
+    link.symlink_to(outside, target_is_directory=True)
 
     assert confine_subdir(repo, "claims", option_name="--claims-dir") == (repo / "claims").resolve()
 
@@ -745,7 +758,7 @@ def test_write_and_check_claims_dir_reject_symlink_parent_and_produce_diff(tmp_p
     real_dir = repo / "real"
     real_dir.mkdir(parents=True)
     link_dir = repo / "link"
-    link_dir.symlink_to(real_dir)
+    link_dir.symlink_to(real_dir, target_is_directory=True)
     sub = link_dir / "sub"
     sub.mkdir()
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator, ValidationError
 
 from pytest_claims import schema_path
 
@@ -48,34 +49,15 @@ def _assert_dprint_clean(project_dir: Path) -> None:
 
 
 def _assert_matches_v1_schema(payload: dict[str, Any], *, kind: str) -> None:
-    """Validate emitted JSON payloads against the `src/pytest_claims/schemas/v1.json` contract."""
+    """Validate emitted JSON payloads against the packaged Draft 2020-12 JSON Schema."""
     schema = json.loads(schema_path().read_text(encoding="utf-8"))
-    defs = schema["$defs"]
-    target_def = defs["index_report"] if kind == "index" else defs["module_report"]
-
-    assert set(target_def["required"]).issubset(payload.keys())
-    assert set(payload.keys()).issubset(target_def["properties"].keys())
+    Draft202012Validator.check_schema(schema)
+    Draft202012Validator(schema).validate(payload)
     assert payload["schema_version"] == 1
-
-    count_keys = set(defs["status_counts"]["required"])
-    counts = payload["counts"]
-    assert isinstance(counts, dict)
-    assert set(counts.keys()) == count_keys
-
     if kind == "index":
-        for mod in payload["modules"]:
-            assert set(defs["module_summary"]["required"]).issubset(mod.keys())
-            assert set(mod.keys()).issubset(defs["module_summary"]["properties"].keys())
-        for item in payload["open_items"]:
-            assert set(item.keys()) == set(defs["open_item"]["properties"].keys())
-        for tag in payload["tags"]:
-            assert set(tag.keys()) == set(defs["tag_summary"]["properties"].keys())
+        assert "modules" in payload
     else:
-        for claim_obj in payload["claims"]:
-            assert set(defs["claim_record"]["required"]).issubset(claim_obj.keys())
-            assert set(claim_obj.keys()).issubset(defs["claim_record"]["properties"].keys())
-            for case in claim_obj["cases"]:
-                assert set(case.keys()) == set(defs["case_record"]["properties"].keys())
+        assert "claims" in payload
 
 
 def test_convention_first_nested_modules_tags_schema_and_dprint_parity(pytester: pytest.Pytester) -> None:
@@ -1140,8 +1122,8 @@ def test_failed_and_skipped_steps() -> None:
     data: dict[str, int] = {"ok": 1}
     ```
     """
-    with step("Prepare user_id_1"):
-        record("Prepared user_id_1", count=1)
+    with step("Prepare user_id_1 with `--json` and opt-in #L"):
+        record("Prepared `user_id_1` with opt-in #L", count=1)
     with step("Failing check"):
         assert False, "expected user_id_1 == 2"
 
@@ -1172,7 +1154,8 @@ def test_step_and_record_caps(mode: str) -> None:
     rich_json = json.loads((pytester.path / "claims" / "json" / "rich.json").read_text(encoding="utf-8"))
     by_id = {c["id"]: c for c in rich_json["claims"]}
 
-    assert "- [x] Prepare user_id_1" in rich_md
+    assert "- [x] Prepare user_id_1 with `--json` and opt-in #L" in rich_md
+    assert "- Prepared `user_id_1` with opt-in #L" in rich_md
     assert "- [ ] Failing check [failed]" in rich_md
     assert "Error: expected user_id_1 == 2" in rich_md
     assert "- [ ] Check optional runtime [skipped]" in rich_md
@@ -1229,6 +1212,10 @@ class TestConsumer:
         with step("Do work"):
             record("Done", secret=_wrap_secret("top-secret-1234"), count=1)
 
+    @claim("List tags claim", id="CONS-02", tags=["typed", "list"])
+    def test_list_tags(self) -> None:
+        assert True
+
     @claim("Planned async claim", status="todo", reason="Pending")
     async def test_async(self) -> None:
         raise NotImplementedError
@@ -1244,14 +1231,19 @@ missing-type-argument = "error"
 """,
         encoding="utf-8",
     )
-    ty_bin = Path(sys.executable).parent / "ty"
-    proc = subprocess.run(
-        [str(ty_bin), "check", "--project", str(tmp_path), str(sample)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    ty_bin = shutil.which("ty", path=str(Path(sys.executable).parent)) or shutil.which("ty")
+    assert ty_bin is not None
+    checkers: list[tuple[str, list[str]]] = [
+        ("ty", [ty_bin, "check", "--project", str(tmp_path)]),
+        (
+            "mypy",
+            [sys.executable, "-m", "mypy", "--strict", "--no-error-summary", "--cache-dir", str(tmp_path / ".mypy")],
+        ),
+        ("basedpyright", [sys.executable, "-m", "basedpyright", "--level", "error", "--pythonpath", sys.executable]),
+    ]
+    for name, base_cmd in checkers:
+        proc = subprocess.run([*base_cmd, str(sample)], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"{name} failed on valid consumer:\n{proc.stdout}{proc.stderr}"
 
     bad_sample = tmp_path / "test_bad_record.py"
     bad_sample.write_text(
@@ -1271,13 +1263,25 @@ def test_bad() -> None:
 ''',
         encoding="utf-8",
     )
-    bad_proc = subprocess.run(
-        [str(ty_bin), "check", "--project", str(tmp_path), str(bad_sample)],
-        capture_output=True,
-        text=True,
-        check=False,
+    bad_tags_sample = tmp_path / "test_bad_tags.py"
+    bad_tags_sample.write_text(
+        '''"""Bad Tags Type"""
+
+from pytest_claims import claim
+
+
+@claim("Bad tags", tags="cli")
+def test_bad_tags() -> None:
+    """Should reject bare str tags."""
+    assert True
+''',
+        encoding="utf-8",
     )
-    assert bad_proc.returncode != 0
+    for name, base_cmd in checkers:
+        bad_proc = subprocess.run([*base_cmd, str(bad_sample)], capture_output=True, text=True, check=False)
+        assert bad_proc.returncode != 0, f"{name} failed to reject invalid record() object"
+        bad_tags_proc = subprocess.run([*base_cmd, str(bad_tags_sample)], capture_output=True, text=True, check=False)
+        assert bad_tags_proc.returncode != 0, f"{name} failed to reject bare str tags"
 
 
 def test_security_confinement_tampered_index_and_escaping_e2e(pytester: pytest.Pytester) -> None:
@@ -1974,4 +1978,21 @@ def test_schema_path_returns_packaged_v1_schema() -> None:
     path = schema_path()
     assert path.is_file()
     parsed = json.loads(path.read_text(encoding="utf-8"))
-    assert parsed["$defs"]["index_report"]["properties"]["schema_version"]["const"] == 1
+    Draft202012Validator.check_schema(parsed)
+    validator = Draft202012Validator(parsed)
+
+    repo_json_dir = Path(__file__).resolve().parents[1] / "claims" / "json"
+    for json_file in sorted(repo_json_dir.glob("*.json")):
+        validator.validate(json.loads(json_file.read_text(encoding="utf-8")))
+
+    with pytest.raises(ValidationError):
+        validator.validate(
+            {
+                "claims": [],
+                "counts": {"broken": 0, "implemented": 0, "skipped": 0, "todo": 0, "total": 0},
+                "description": "",
+                "schema_version": 1,
+                "slug": "INVALID SLUG!",
+                "title": "Bad",
+            }
+        )

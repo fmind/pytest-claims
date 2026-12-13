@@ -28,7 +28,7 @@ def test_confinement_symlinks_unowned_files_and_tampered_index(
     outside = project.parent / "outside_dir"
     outside.mkdir(exist_ok=True)
     symlink_dir = project / "linked_claims"
-    symlink_dir.symlink_to(outside)
+    symlink_dir.symlink_to(outside, target_is_directory=True)
 
     with step("Reject escaping and symlinked --claims-dir or --claims-root options"):
         assert run_pytest(project, "tests/claims", "--claims", "--claims-dir=..").returncode != 0

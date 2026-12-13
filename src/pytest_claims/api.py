@@ -205,7 +205,7 @@ def claim(
     id: str | None = None,
     status: DeclaredStatus = "implemented",
     reason: str | None = None,
-    tags: tuple[str, ...] = (),
+    tags: tuple[str, ...] | list[str] = (),
 ) -> pytest.MarkDecorator: ...
 
 
@@ -215,7 +215,7 @@ def claim(
     id: str | None = None,
     status: DeclaredStatus | None = None,
     reason: str | None = None,
-    tags: tuple[str, ...] = (),
+    tags: tuple[str, ...] | list[str] = (),
 ) -> pytest.MarkDecorator | Callable[..., object]:
     """Annotate a claim test (`@claim`, `@claim()`, or `@claim('Title', id=..., status=..., tags=...)`)."""
     if callable(title):

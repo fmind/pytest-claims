@@ -25,7 +25,7 @@ Ini options never activate report writing on plain `pytest` runs.
 Steps:
 
 - [x] Confirm plain pytest respects configured claims_root without writing to disk
-- [x] Generate reports into configured directory with opt-in \#L source lines
+- [x] Generate reports into configured directory with opt-in #L source lines
 
 Records:
 

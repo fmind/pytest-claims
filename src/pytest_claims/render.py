@@ -21,6 +21,7 @@ from pytest_claims.sanitize import (
     encode_md_link_path,
     escape_md_heading,
     escape_md_inline,
+    escape_md_item_text,
     escape_md_table_cell,
     format_code_span,
     sanitize_markdown_body,
@@ -161,7 +162,7 @@ def _render_steps(steps: tuple[StepRecord, ...], indent: int = 0) -> list[str]:
     for item in steps:
         mark = "x" if item.status == "passed" else " "
         suffix = f" {_format_status(item.status)}" if item.status != "passed" else ""
-        title_text = escape_md_inline(item.title)
+        title_text = escape_md_item_text(item.title)
         line = f"{prefix}- [{mark}] {title_text}{suffix}".rstrip()
         lines.append(line)
         if item.children:
@@ -183,7 +184,7 @@ def _render_records(records: tuple[RecordEntry, ...]) -> list[str]:
             val_span = format_code_span(_format_value_display(entry.value))
             item_lines.append(f"- {key_span}: {val_span}")
         elif entry.text:
-            item_lines.append(f"- {escape_md_inline(entry.text)}")
+            item_lines.append(f"- {escape_md_item_text(entry.text)}")
     if not item_lines:
         return []
     return ["Records:", "", *item_lines]

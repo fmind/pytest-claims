@@ -940,7 +940,7 @@ class ClaimsReporter:
             return f"only {len(self._executions)} of {expected} collected claim tests executed"
         return None
 
-    def _build_reports(self) -> tuple[list[ModuleReport], IndexReport]:
+    def _group_executions_by_owner(self) -> dict[tuple[str, str], list[_NodeExecution]]:
         grouped_claims: dict[tuple[str, str], list[_NodeExecution]] = {}
         id_owners: dict[str, tuple[str, str]] = {}
         for node_exec in self._executions.values():
@@ -956,79 +956,89 @@ class ClaimsReporter:
                 raise ValueError(msg)
             id_owners[claim_id] = owner_key
             grouped_claims.setdefault(owner_key, []).append(node_exec)
+        return grouped_claims
 
+    @staticmethod
+    def _build_claim_record(
+        owner_key: tuple[str, str],
+        owner_execs: list[_NodeExecution],
+    ) -> tuple[str, str, str, ClaimRecord] | None:
+        paired: list[tuple[CaseRecord, dict[str, Any]]] = []
+        for ex in owner_execs:
+            if ex.meta is None:
+                continue
+            raw_params = ex.meta.get("params", [])
+            params = tuple((str(pair[0]), cast(JsonValue, pair[1])) for pair in raw_params)
+            case = CaseRecord(
+                params=params,
+                status=worst_status(ex.statuses or ["implemented"]),
+                steps=ex.steps,
+                records=ex.records,
+                reason=ex.reason,
+            )
+            paired.append((case, ex.meta))
+        if not paired:
+            return None
+        paired.sort(key=lambda pair: _case_sort_key(pair[0]))
+        all_cases = [pair[0] for pair in paired]
+        meta = paired[0][1]
+        expected_sig = (
+            str(meta["claim_id"]),
+            str(meta["title"]),
+            str(meta["summary"]),
+            cast(str | None, meta.get("section")),
+        )
+        for _, other_meta in paired[1:]:
+            other_sig = (
+                str(other_meta["claim_id"]),
+                str(other_meta["title"]),
+                str(other_meta["summary"]),
+                cast(str | None, other_meta.get("section")),
+            )
+            if other_sig != expected_sig:
+                msg = f"Conflicting per-case claim metadata for {owner_key}"
+                raise ValueError(msg)
+
+        claim_status = worst_status(case.status for case in all_cases)
+        omitted_cases = max(0, len(all_cases) - MAX_CASES_PER_CLAIM)
+        if omitted_cases > 0:
+            prioritized = sorted(all_cases, key=lambda c: (-STATUS_SEVERITY[c.status], _case_sort_key(c)))[
+                :MAX_CASES_PER_CLAIM
+            ]
+            bounded_cases = tuple(sorted(prioritized, key=_case_sort_key))
+        else:
+            bounded_cases = tuple(all_cases)
+
+        all_tags = tuple(sorted({str(tag) for _, ex_meta in paired for tag in ex_meta.get("tags", [])}))
+        source = SourceLocation.from_dict(cast(Mapping[str, Any] | None, meta.get("source")))
+        declared = cast(DeclaredStatus, meta.get("base_declared_status", meta["declared_status"]))
+        claim_record = ClaimRecord(
+            id=str(meta["claim_id"]),
+            id_explicit=bool(meta.get("id_explicit")),
+            title=str(meta["title"]),
+            summary=str(meta["summary"]),
+            section=cast(str | None, meta.get("section")),
+            section_description=str(meta.get("section_description", "")),
+            declared_status=declared,
+            status=claim_status,
+            tags=all_tags,
+            source=source,
+            qualname=str(meta["qualname"]),
+            is_parametrized=bool(meta.get("is_parametrized")),
+            cases=bounded_cases,
+            omitted_cases=omitted_cases,
+        )
+        return str(meta["slug"]), str(meta["module_title"]), str(meta["module_description"]), claim_record
+
+    def _build_reports(self) -> tuple[list[ModuleReport], IndexReport]:
         by_module: dict[str, list[ClaimRecord]] = {}
         module_info: dict[str, tuple[str, str]] = {}
-        for owner_key, owner_execs in grouped_claims.items():
-            paired: list[tuple[CaseRecord, dict[str, Any]]] = []
-            for ex in owner_execs:
-                if ex.meta is None:
-                    continue
-                raw_params = ex.meta.get("params", [])
-                params = tuple((str(pair[0]), cast(JsonValue, pair[1])) for pair in raw_params)
-                case = CaseRecord(
-                    params=params,
-                    status=worst_status(ex.statuses or ["implemented"]),
-                    steps=ex.steps,
-                    records=ex.records,
-                    reason=ex.reason,
-                )
-                paired.append((case, ex.meta))
-            if not paired:
+        for owner_key, owner_execs in self._group_executions_by_owner().items():
+            built = self._build_claim_record(owner_key, owner_execs)
+            if built is None:
                 continue
-            paired.sort(key=lambda pair: _case_sort_key(pair[0]))
-            all_cases = [pair[0] for pair in paired]
-            meta = paired[0][1]
-            expected_sig = (
-                str(meta["claim_id"]),
-                str(meta["title"]),
-                str(meta["summary"]),
-                cast(str | None, meta.get("section")),
-            )
-            for _, other_meta in paired[1:]:
-                other_sig = (
-                    str(other_meta["claim_id"]),
-                    str(other_meta["title"]),
-                    str(other_meta["summary"]),
-                    cast(str | None, other_meta.get("section")),
-                )
-                if other_sig != expected_sig:
-                    msg = f"Conflicting per-case claim metadata for {owner_key}"
-                    raise ValueError(msg)
-
-            slug = str(meta["slug"])
-            module_info[slug] = (str(meta["module_title"]), str(meta["module_description"]))
-
-            claim_status = worst_status(case.status for case in all_cases)
-            omitted_cases = max(0, len(all_cases) - MAX_CASES_PER_CLAIM)
-            if omitted_cases > 0:
-                prioritized = sorted(
-                    all_cases,
-                    key=lambda c: (-STATUS_SEVERITY[c.status], _case_sort_key(c)),
-                )[:MAX_CASES_PER_CLAIM]
-                bounded_cases = tuple(sorted(prioritized, key=_case_sort_key))
-            else:
-                bounded_cases = tuple(all_cases)
-
-            all_tags = tuple(sorted({str(tag) for _, ex_meta in paired for tag in ex_meta.get("tags", [])}))
-            source = SourceLocation.from_dict(cast(Mapping[str, Any] | None, meta.get("source")))
-            declared = cast(DeclaredStatus, meta.get("base_declared_status", meta["declared_status"]))
-            claim_record = ClaimRecord(
-                id=str(meta["claim_id"]),
-                id_explicit=bool(meta.get("id_explicit")),
-                title=str(meta["title"]),
-                summary=str(meta["summary"]),
-                section=cast(str | None, meta.get("section")),
-                section_description=str(meta.get("section_description", "")),
-                declared_status=declared,
-                status=claim_status,
-                tags=all_tags,
-                source=source,
-                qualname=str(meta["qualname"]),
-                is_parametrized=bool(meta.get("is_parametrized")),
-                cases=bounded_cases,
-                omitted_cases=omitted_cases,
-            )
+            slug, mod_title, mod_desc, claim_record = built
+            module_info[slug] = (mod_title, mod_desc)
             by_module.setdefault(slug, []).append(claim_record)
 
         modules: list[ModuleReport] = []
