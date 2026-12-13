@@ -1,0 +1,519 @@
+"""End-to-end pytester tests for async runners, Hypothesis, xdist aggregation, caps, and typing."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from tests.helpers import assert_dprint_clean, snapshot_tree, write_file
+
+
+def test_parametrized_tables_secrets_callspec_redaction_and_asyncio_steps(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_runtime.py",
+        '''"""Runtime Evidence"""
+
+import asyncio
+import math
+import pytest
+from pytest_claims import claim, masked, record, step
+
+
+@claim
+@pytest.mark.parametrize(
+    ("args", "api_key", "score"),
+    [
+        (("mcp", "--json"), "sk-live-secret-1111", math.nan),
+        (("--json", "mcp"), "sk-live-secret-2222", 1.5),
+    ],
+)
+def test_matrix_and_secret_redaction(args: tuple[str, ...], api_key: str, score: float) -> None:
+    """Parametrized tuple, float, and sensitive param redaction."""
+    record(
+        f"Checked token {api_key}",
+        custom_field=masked("opaque-secret-9999"),
+        nested={"Authorization": "Bearer leak-8888", "meta": {"role": "admin"}},
+        input_tokens=400,
+    )
+    assert len(args) == 2
+    assert isinstance(score, float)
+
+
+@claim
+def test_asyncio_run_steps(tmp_path) -> None:
+    """Steps inside asyncio.run() and TaskGroup survive context copies."""
+
+    async def worker(label: str) -> None:
+        with step(f"Worker {label} touches {tmp_path}/data.txt"):
+            record(f"Finished {label}", path=tmp_path / "out.json")
+
+    async def main() -> None:
+        with step("Outer async phase"):
+            async with asyncio.TaskGroup() as tg:
+                tg.create_task(worker("A"))
+                tg.create_task(worker("B"))
+
+    asyncio.run(main())
+''',
+    )
+
+    junit_path = pytester.path / "junit.xml"
+    result = pytester.runpytest("tests/claims", "--claims", f"--junitxml={junit_path}")
+    result.assert_outcomes(passed=3)
+
+    runtime_md = (pytester.path / "claims" / "runtime.md").read_text(encoding="utf-8")
+    runtime_json_text = (pytester.path / "claims" / "json" / "runtime.json").read_text(encoding="utf-8")
+    junit_raw = junit_path.read_text(encoding="utf-8")
+    claims_props = re.findall(r'name="pytest_claims" value="([^"]*)"', junit_raw)
+    assert claims_props
+    claims_props_text = "\n".join(claims_props)
+
+    for leaked in (
+        "sk-live-secret-1111",
+        "sk-live-secret-2222",
+        "opaque-secret-9999",
+        "Bearer leak-8888",
+        "pytest-of-",
+    ):
+        assert leaked not in runtime_md
+        assert leaked not in runtime_json_text
+        assert leaked not in claims_props_text
+
+    assert "\\<tmp\\>/" in runtime_md
+    assert "data.txt" in runtime_md
+    assert "Steps:\n\n- [x] Outer async phase" in runtime_md
+    assert "  - [x] Worker A touches \\<tmp\\>/" in runtime_md
+    assert '["mcp", "--json"]' in runtime_md
+    runtime_json = json.loads(runtime_json_text)
+    async_steps = runtime_json["claims"][0]["cases"][0]["steps"]
+    assert async_steps[0]["title"] == "Outer async phase"
+    assert any(child["title"].startswith("Worker A touches <tmp>/") for child in async_steps[0]["children"])
+    assert runtime_json["claims"][1]["cases"][0]["params"]["api_key"] == "***"
+    recs = {r["key"]: r["value"] for r in runtime_json["claims"][1]["cases"][0]["records"] if "key" in r}
+    assert recs["input_tokens"] == 400
+    assert recs["nested"] == {"Authorization": "***", "meta": {"role": "admin"}}
+
+
+def test_shared_asyncio_runner_fixture_captures_steps_and_records(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_shared_runner.py",
+        '''"""Shared Async Runner"""
+
+import asyncio
+import pytest
+from pytest_claims import claim, record, step
+
+
+@pytest.fixture(scope="module")
+def shared_runner():
+    with asyncio.Runner() as runner:
+        yield runner
+
+
+@claim(id="ASYNC-01")
+def test_shared_loop_step_capture(shared_runner: asyncio.Runner) -> None:
+    """Steps and records capture inside a pre-created module-scoped asyncio.Runner."""
+
+    async def inner() -> None:
+        with step("Run on shared module event loop"):
+            record("Captured inside shared runner", ok=True)
+
+    shared_runner.run(inner())
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    res.assert_outcomes(passed=1)
+    data = json.loads((pytester.path / "claims" / "json" / "shared-runner.json").read_text(encoding="utf-8"))
+    case = data["claims"][0]["cases"][0]
+    assert case["steps"] == [{"status": "passed", "title": "Run on shared module event loop"}]
+    assert case["records"] == [{"text": "Captured inside shared runner"}, {"key": "ok", "value": True}]
+
+
+def test_hypothesis_contract_only_no_step_spam_or_fixture_repr(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_props.py",
+        '''"""Property Contracts"""
+
+from hypothesis import given, strategies as st
+from pytest_claims import claim, record, step
+
+
+@claim
+@given(x=st.integers(min_value=0, max_value=10))
+def test_non_negative_square(x: int) -> None:
+    """Squaring non-negative integers never goes negative."""
+    with step(f"Iteration {x}"):
+        record(iteration=x)
+    assert x * x >= 0
+''',
+    )
+
+    result = pytester.runpytest("tests/claims", "--claims")
+    result.assert_outcomes(passed=1)
+    props_json = json.loads((pytester.path / "claims" / "json" / "props.json").read_text(encoding="utf-8"))
+    case = props_json["claims"][0]["cases"][0]
+    assert case["status"] == "implemented"
+    assert case["steps"] == []
+    assert case["records"] == []
+
+
+def test_hypothesis_failing_with_fixture_omits_falsifying_example_repr(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_hyp_fail.py",
+        '''"""Failing Property"""
+
+import pytest
+from hypothesis import HealthCheck, given, settings, strategies as st
+from pytest_claims import claim
+
+
+class OpaqueFixture:
+    pass
+
+
+@pytest.fixture
+def opaque() -> OpaqueFixture:
+    return OpaqueFixture()
+
+
+@claim
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=5)
+@given(x=st.integers(min_value=1, max_value=10))
+def test_always_fails(opaque: OpaqueFixture, x: int) -> None:
+    """Property failure records scrubbed exception without fixture repr."""
+    assert opaque is not None
+    assert x < 0, "positive integer violated bound"
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    assert res.ret == pytest.ExitCode.TESTS_FAILED
+    md = (pytester.path / "claims" / "hyp-fail.md").read_text(encoding="utf-8")
+    js = (pytester.path / "claims" / "json" / "hyp-fail.json").read_text(encoding="utf-8")
+    for text in (md, js):
+        assert "Falsifying example" not in text
+        assert "OpaqueFixture" not in text
+        assert "0x" not in text
+        assert "positive integer violated bound" in text
+
+
+def test_xdist_sequential_parity_numeric_subclasses_and_lone_surrogates(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_parallel.py",
+        '''"""Parallel Claims"""
+
+import os
+import pytest
+from pytest_claims import claim, record, step
+
+
+class UserId(int):
+    pass
+
+
+class Score(float):
+    pass
+
+
+@claim
+@pytest.mark.parametrize("uid", [UserId(1), UserId(2), UserId(3), UserId(4)])
+def test_worker_case(uid: UserId) -> None:
+    """Runs across xdist workers with numeric subclasses and lone surrogates."""
+    surrogate = b"\\xff".decode("utf-8", errors="surrogateescape")
+    with step(f"Process user_{uid} {surrogate}"):
+        record(processed=uid, score=Score(1.5), note=f"ok{surrogate}")
+    assert uid in {1, 2, 3, 4}
+
+
+@claim(status="todo", reason="Scheduled next sprint", tags=("parallel",))
+def test_worker_todo() -> None:
+    """Planned item across xdist workers."""
+    raise NotImplementedError
+''',
+    )
+
+    seq = pytester.runpytest("tests/claims", "--claims", "--randomly-seed=11")
+    seq.assert_outcomes(passed=4, xfailed=1)
+    snap_seq = snapshot_tree(pytester.path / "claims")
+
+    par = pytester.runpytest("tests/claims", "--claims", "-n", "2", "--randomly-seed=22")
+    par.assert_outcomes(passed=4, xfailed=1)
+    snap_par = snapshot_tree(pytester.path / "claims")
+
+    assert snap_seq == snap_par
+    data = json.loads(snap_par["json/parallel.json"])
+    assert data["counts"] == {"broken": 0, "implemented": 1, "skipped": 0, "todo": 1, "total": 2}
+    assert len(data["claims"][0]["cases"]) == 4
+
+    # Verify --claims-check also succeeds under xdist.
+    chk = pytester.runpytest("tests/claims", "--claims-check", "-n", "2")
+    chk.assert_outcomes(passed=4, xfailed=1)
+
+
+def test_xdist_loadgroup_basetemp_scrub_and_deselected_guard(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_groups.py",
+        '''"""Grouped Workers"""
+
+from pathlib import Path
+import pytest
+from pytest_claims import claim, record, step
+
+
+@claim(id="GRP-01")
+@pytest.mark.xdist_group("g1")
+def test_group_alpha(tmp_path: Path) -> None:
+    """Grouped worker claim scrubs xdist basetemp cleanly."""
+    with step(f"Write under {tmp_path}/alpha.txt"):
+        record(artifact=tmp_path / "alpha.txt")
+
+
+@claim(id="GRP-02")
+@pytest.mark.xdist_group("g2")
+def test_group_beta() -> None:
+    """Second grouped worker claim."""
+    record(ok=True)
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims", "-n", "2", "--dist=loadgroup")
+    res.assert_outcomes(passed=2)
+    md = (pytester.path / "claims" / "groups.md").read_text(encoding="utf-8")
+    js = (pytester.path / "claims" / "json" / "groups.json").read_text(encoding="utf-8")
+    assert "GRP-01" in md
+    assert "GRP-02" in md
+    assert "pytest-of-" not in md
+    assert "pytest-of-" not in js
+    assert "popen-gw" not in md
+    assert "popen-gw" not in js
+
+    before = snapshot_tree(pytester.path / "claims")
+    filtered = pytester.runpytest("tests/claims", "--claims", "-n", "2", "-k", "alpha")
+    filtered.assert_outcomes(passed=1)
+    assert "skipped writing reports" in filtered.stdout.str()
+    assert snapshot_tree(pytester.path / "claims") == before
+
+
+def test_xdist_testnodedown_uses_max_for_deselected_and_collection_skipped(tmp_path: Path) -> None:
+    from pytest_claims.plugin import ClaimsReporter
+
+    config = SimpleNamespace(rootpath=tmp_path, getini=lambda _name: False)
+    reporter = ClaimsReporter(
+        cast(Any, config),
+        check_only=False,
+        preview_only=False,
+        draft=False,
+        claims_root=tmp_path / "tests" / "claims",
+        claims_dir=tmp_path / "claims",
+        formats=("json", "markdown"),
+    )
+    for _ in range(3):
+        node = SimpleNamespace(
+            workeroutput={
+                "pytest_claims_collected": ["tests/claims/test_a.py::test_one"],
+                "pytest_claims_initial_count": 3,
+                "pytest_claims_deselected": 2,
+                "pytest_claims_collection_skipped": 1,
+            }
+        )
+        reporter.pytest_testnodedown(node, error=None)
+    assert reporter._initial_claim_count == 3
+    assert reporter._deselected_claim_count == 2
+    assert reporter._collection_skipped == 1
+
+
+def test_step_failed_skipped_caps_and_dprint_parity_on_rich_markdown(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_rich.py",
+        '''"""Rich Markdown
+
+Exercises fenced code blocks, tables, failed and skipped steps, caps, and tags.
+"""
+
+import pytest
+from pytest_claims import claim, record, step
+
+
+@claim(id="RICH-FAIL", tags=("rich", "steps"))
+def test_failed_and_skipped_steps() -> None:
+    """Captures failed and skipped steps cleanly.
+
+    Uses `dict[str, int]` and a fenced snippet:
+
+    ```python
+    data: dict[str, int] = {"ok": 1}
+    ```
+    """
+    with step("Prepare user_id_1 with `--json` and opt-in #L"):
+        record("Prepared `user_id_1` with opt-in #L", count=1)
+    with step("Failing check"):
+        assert False, "expected user_id_1 == 2"
+
+
+@claim(id="RICH-SKIP", tags=("rich",))
+def test_skipped_step() -> None:
+    """Captures skipped step status."""
+    with step("Check optional runtime"):
+        pytest.skip("optional runtime absent")
+
+
+@claim(id="RICH-CAPS", tags=("rich", "caps"))
+@pytest.mark.parametrize("mode", ["fast", "safe"])
+def test_step_and_record_caps(mode: str) -> None:
+    """Enforces deterministic caps on steps, nesting depth, and records."""
+    for i in range(105):
+        with step(f"Step {i}"):
+            pass
+    for j in range(55):
+        record(f"Rec {j}")
+    assert mode in {"fast", "safe"}
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    assert res.ret == pytest.ExitCode.TESTS_FAILED
+
+    rich_md = (pytester.path / "claims" / "rich.md").read_text(encoding="utf-8")
+    rich_json = json.loads((pytester.path / "claims" / "json" / "rich.json").read_text(encoding="utf-8"))
+    by_id = {c["id"]: c for c in rich_json["claims"]}
+
+    assert "- [x] Prepare user_id_1 with `--json` and opt-in #L" in rich_md
+    assert "- Prepared `user_id_1` with opt-in #L" in rich_md
+    assert "- [ ] Failing check [failed]" in rich_md
+    assert "Error: expected user_id_1 == 2" in rich_md
+    assert "- [ ] Check optional runtime [skipped]" in rich_md
+    assert "... \\[truncated\\]" in rich_md
+    assert by_id["RICH-CAPS"]["cases"][0]["steps"][-1]["title"] == "... [truncated]"
+    assert by_id["RICH-CAPS"]["cases"][0]["records"][-1]["text"] == "... [truncated]"
+    assert len(by_id["RICH-CAPS"]["cases"][0]["steps"]) == 101
+    assert len(by_id["RICH-CAPS"]["cases"][0]["records"]) == 51
+
+    assert_dprint_clean(pytester.path)
+
+
+def test_strict_ty_check_on_annotated_consumer_module(tmp_path: Path) -> None:
+    sample = tmp_path / "test_consumer.py"
+    sample.write_text(
+        '''"""Consumer
+
+Strict typing proof for the minimal 4-helper API.
+"""
+
+from pytest_claims import MaskedValue, claim, masked, record, step
+
+
+def _wrap_secret(raw: str) -> MaskedValue:
+    return masked(raw)
+
+
+@claim
+def test_bare_sync() -> None:
+    """Bare sync claim."""
+    roles: set[str] = {"admin", "editor"}
+    record("Bare", nested={"a": [1, 2]}, roles=roles)
+
+
+@claim
+async def test_bare_async() -> None:
+    """Bare async claim."""
+    assert True
+
+
+class TestConsumer:
+    """Typed API
+
+    Class docstring.
+    """
+
+    @claim()
+    def test_empty_parens(self) -> None:
+        """Empty parens claim."""
+        assert True
+
+    @claim("Sync claim", id="CONS-01", tags=("typed",))
+    def test_sync(self) -> None:
+        with step("Do work"):
+            record("Done", secret=_wrap_secret("top-secret-1234"), count=1)
+
+    @claim("List tags claim", id="CONS-02", tags=["typed", "list"])
+    def test_list_tags(self) -> None:
+        assert True
+
+    @claim("Planned async claim", status="todo", reason="Pending")
+    async def test_async(self) -> None:
+        raise NotImplementedError
+''',
+        encoding="utf-8",
+    )
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        """[tool.ty.rules]
+blanket-ignore-comment = "error"
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+""",
+        encoding="utf-8",
+    )
+    ty_bin = shutil.which("ty", path=str(Path(sys.executable).parent)) or shutil.which("ty")
+    assert ty_bin is not None
+    checkers: list[tuple[str, list[str]]] = [
+        ("ty", [ty_bin, "check", "--project", str(tmp_path)]),
+        (
+            "mypy",
+            [sys.executable, "-m", "mypy", "--strict", "--no-error-summary", "--cache-dir", str(tmp_path / ".mypy")],
+        ),
+        ("basedpyright", [sys.executable, "-m", "basedpyright", "--level", "error", "--pythonpath", sys.executable]),
+    ]
+    for name, base_cmd in checkers:
+        proc = subprocess.run([*base_cmd, str(sample)], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"{name} failed on valid consumer:\n{proc.stdout}{proc.stderr}"
+
+    bad_sample = tmp_path / "test_bad_record.py"
+    bad_sample.write_text(
+        '''"""Bad Record Type"""
+
+from pytest_claims import claim, record
+
+
+class CustomObj:
+    pass
+
+
+@claim
+def test_bad() -> None:
+    """Should fail type checking."""
+    record(obj=CustomObj())
+''',
+        encoding="utf-8",
+    )
+    bad_tags_sample = tmp_path / "test_bad_tags.py"
+    bad_tags_sample.write_text(
+        '''"""Bad Tags Type"""
+
+from pytest_claims import claim
+
+
+@claim("Bad tags", tags="cli")
+def test_bad_tags() -> None:
+    """Should reject bare str tags."""
+    assert True
+''',
+        encoding="utf-8",
+    )
+    for name, base_cmd in checkers:
+        bad_proc = subprocess.run([*base_cmd, str(bad_sample)], capture_output=True, text=True, check=False)
+        assert bad_proc.returncode != 0, f"{name} failed to reject invalid record() object"
+        bad_tags_proc = subprocess.run([*base_cmd, str(bad_tags_sample)], capture_output=True, text=True, check=False)
+        assert bad_tags_proc.returncode != 0, f"{name} failed to reject bare str tags"

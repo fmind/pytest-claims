@@ -1,4 +1,4 @@
-"""Eager secret redaction, path scrubbing, Unicode stripping, and Markdown/link escaping."""
+"""Eager worker-side secret redaction, path scrubbing, Unicode stripping, and value normalization."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import override
-from urllib.parse import quote
 
 from pytest_claims.models import JsonScalar, JsonValue
 
@@ -25,33 +24,19 @@ TRUNCATION_MARKER = "... [truncated]"
 MAX_STRING_LEN = 400
 MAX_RAW_CAPTURE_LEN = 4096
 MAX_SUMMARY_LEN = 4000
-MAX_CASES_PER_CLAIM = 100
-MAX_STEPS_PER_CASE = 100
-MAX_STEP_DEPTH = 8
-MAX_RECORDS_PER_CASE = 50
 MAX_RECORD_DEPTH = 6
 MAX_COLLECTION_ITEMS = 32
 MAX_SECRET_HARVEST_NODES = 256
-MAX_INDEX_JSON_BYTES = 1_048_576
 MIN_TRANSIENT_SECRET_LEN = 4
+MIN_TRUNCATED_SECRET_PREFIX_LEN = 16
 
 VALID_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
 VALID_SLUG_RE = re.compile(r"\A[a-z0-9-]+\Z")
-GENERATED_FILE_RE = re.compile(r"\A(?:README\.md|json/index\.json|[a-z0-9-]+\.md|json/[a-z0-9-]+\.json)\Z")
 RESERVED_SLUGS: frozenset[str] = frozenset({"context", "index", "readme"})
 
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->|<!--.*", re.DOTALL)
-_HTML_OPEN_RE = re.compile(r"<(?=[A-Za-z/?!])")
-_SAFE_HTTPS_LINK_RE = re.compile(r"(?<![\\!])\[([^\]\[!\\<`]+)\]\((https://[^\s()<>\"'\\`]+)\)")
-_ATX_HEADING_RE = re.compile(r"^( {0,3})(#{1,6})(\s+)")
-_SETEXT_UNDERLINE_RE = re.compile(r"^( {0,3})(=+|-+)[ \t]*$")
-_COL0_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
-_CLOSING_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_INDENTED_FENCE_RE = re.compile(r"^( {1,3})(`{3,}|~{3,})")
-_BLOCK_START_RE = re.compile(r"^(?:\s{0,3}(?:[-*+]\s|\d+[.)]\s|>\s?|#{1,6}\s|\[[^\]]+\]:|\||`{3,}|~{3,})|\s{4,})")
-_PIPE_BS_RE = re.compile(r"(\\*)\|")
 _PYTEST_TEMP_SUFFIX_RE = re.compile(
     r"<tmp>(?:/|\\|\\\\)pytest-of-[^/\\\s\"'<>]+(?:(?:/|\\|\\\\)pytest-(?:current|\d+))?(?:(?:/|\\|\\\\)popen-gw\d+)?"
 )
@@ -125,7 +110,8 @@ class MaskedValue:
 
 
 def _normalize_key_words(name: str) -> list[str]:
-    expanded = _CAMEL_BOUNDARY_RE.sub(lambda m: f"{m.group(1) or m.group(3)}_{m.group(2) or m.group(4)}", name)
+    cleaned = strip_unsafe_unicode(name, multiline=False)
+    expanded = _CAMEL_BOUNDARY_RE.sub(lambda m: f"{m.group(1) or m.group(3)}_{m.group(2) or m.group(4)}", cleaned)
     raw_words = [part for part in re.split(r"[^A-Za-z0-9]+", expanded.lower()) if part]
     words: list[str] = []
     for raw in raw_words:
@@ -294,6 +280,11 @@ class PathScrubber:
         return _PYTEST_TEMP_SUFFIX_RE.sub("<tmp>", result)
 
 
+def has_unsafe_unicode(text: str) -> bool:
+    """Return True when text contains ANSI escapes or Unicode Cc, Cf, Cs, Zl, or Zp characters."""
+    return "\x1b" in text or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") for ch in text)
+
+
 def strip_unsafe_unicode(text: str, *, multiline: bool = False) -> str:
     """Strip ANSI escapes and Unicode Cc, Cf (including Tag chars), Cs (surrogates), and Zl/Zp characters."""
     cleaned = _ANSI_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
@@ -337,13 +328,25 @@ def truncate_text(text: str, max_len: int) -> str:
 
 
 def scrub_secrets(text: str, secret_values: set[str]) -> str:
-    """Replace any recorded non-trivial secret strings with the redaction placeholder."""
+    """Replace any recorded non-trivial secret strings (including truncated prefixes) with the redaction placeholder."""
     if not text or not secret_values:
         return text
     ordered = sorted(secret_values, key=len, reverse=True)
     for secret in ordered:
-        if len(secret) >= MIN_TRANSIENT_SECRET_LEN and secret in text:
+        if len(secret) < MIN_TRANSIENT_SECRET_LEN:
+            continue
+        if secret in text:
             text = text.replace(secret, REDACTED_PLACEHOLDER)
+        if len(secret) >= MIN_TRUNCATED_SECRET_PREFIX_LEN:
+            has_marker = text.endswith(TRUNCATION_MARKER)
+            body = text.removesuffix(TRUNCATION_MARKER) if has_marker else text
+            prefix = secret[:MIN_TRUNCATED_SECRET_PREFIX_LEN]
+            start = 0
+            while (idx := body.find(prefix, start)) != -1:
+                if secret.startswith(body[idx:]):
+                    text = f"{body[:idx]}{REDACTED_PLACEHOLDER}{TRUNCATION_MARKER if has_marker else ''}"
+                    break
+                start = idx + 1
     return text
 
 
@@ -569,7 +572,7 @@ def _normalize_record_mapping(
                 result["_truncated"] = TRUNCATION_MARKER
             harvest_secrets(raw_v, secret_sink, key=raw_k, depth=depth + 1, budget=budget)
             continue
-        key = sanitize_single_line(raw_k, scrubber, max_len=128)
+        key = sanitize_single_line(raw_k, scrubber, max_len=max_len)
         if should_mask_entry(raw_k, raw_v):
             _record_secret(raw_v, secret_sink, budget=budget)
             result[key] = REDACTED_PLACEHOLDER
@@ -683,257 +686,6 @@ def sanitize_docstring(raw: str, scrubber: PathScrubber) -> str:
     text = strip_html_comments(text)
     text = truncate_text(text, MAX_SUMMARY_LEN)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
-
-
-def _count_preceding_backslashes(text: str, idx: int) -> int:
-    count = 0
-    pos = idx - 1
-    while pos >= 0 and text[pos] == "\\":
-        count += 1
-        pos -= 1
-    return count
-
-
-def _find_closing_backticks(line: str, start: int, tick_len: int) -> int:
-    n = len(line)
-    search = start
-    while search < n:
-        if line[search] != "`":
-            search += 1
-            continue
-        cand_end = search
-        while cand_end < n and line[cand_end] == "`":
-            cand_end += 1
-        if cand_end - search == tick_len:
-            return search
-        search = cand_end
-    return -1
-
-
-def split_inline_code_spans(line: str) -> list[tuple[bool, str]]:
-    """Linear CommonMark §6.1 scanner returning `(is_code_span, segment)` pairs."""
-    segments: list[tuple[bool, str]] = []
-    n = len(line)
-    prose_start = 0
-    idx = 0
-    while idx < n:
-        if line[idx] != "`" or _count_preceding_backslashes(line, idx) % 2 == 1:
-            idx += 1
-            continue
-        run_end = idx
-        while run_end < n and line[run_end] == "`":
-            run_end += 1
-        tick_len = run_end - idx
-        close_start = _find_closing_backticks(line, run_end, tick_len)
-        if close_start == -1:
-            idx = run_end
-            continue
-        if idx > prose_start:
-            segments.append((False, line[prose_start:idx]))
-        close_end = close_start + tick_len
-        segments.append((True, line[idx:close_end]))
-        prose_start = close_end
-        idx = close_end
-
-    if prose_start < n:
-        segments.append((False, line[prose_start:]))
-    return segments
-
-
-def _escape_untrusted_prose_chunk(chunk: str) -> str:
-    """Escape HTML openers, unmatched backticks, images, and link/ref triggers while keeping plain `[...]` readable."""
-    escaped = chunk.replace("\\", "\\\\").replace("`", "\\`")
-    escaped = _HTML_OPEN_RE.sub("&lt;", escaped)
-    return escaped.replace("![", "\\![").replace("](", "]\\(").replace("][", "]\\[").replace("]:", "]\\:")
-
-
-def _sanitize_prose_segment(segment: str) -> str:
-    """Allowlist strictly validated inline `https://` links and escape all other active syntax."""
-    parts: list[str] = []
-    pos = 0
-    for match in _SAFE_HTTPS_LINK_RE.finditer(segment):
-        if match.start() > pos:
-            parts.append(_escape_untrusted_prose_chunk(segment[pos : match.start()]))
-        parts.append(match.group(0))
-        pos = match.end()
-    if pos < len(segment):
-        parts.append(_escape_untrusted_prose_chunk(segment[pos:]))
-    return "".join(parts)
-
-
-def _sanitize_markdown_line(line: str) -> str:
-    if ind_match := _INDENTED_FENCE_RE.match(line):
-        prefix, fence = ind_match.group(1), ind_match.group(2)
-        esc_fence = "".join(f"\\{ch}" for ch in fence)
-        rest = _sanitize_prose_segment(line[ind_match.end() :])
-        return f"{prefix}{esc_fence}{rest}"
-    rebuilt = "".join(
-        seg if is_code else _sanitize_prose_segment(seg) for is_code, seg in split_inline_code_spans(line)
-    )
-    rebuilt = _ATX_HEADING_RE.sub(lambda m: f"{m.group(1)}\\{m.group(2)}{m.group(3)}", rebuilt)
-    return _SETEXT_UNDERLINE_RE.sub(lambda m: f"{m.group(1)}\\{m.group(2)}", rebuilt)
-
-
-def _is_fence_opener(line: str) -> str | None:
-    match = _COL0_FENCE_RE.match(line)
-    if not match:
-        return None
-    marker = match.group(1)
-    if marker[0] == "`" and "`" in line[match.end() :]:
-        return None
-    return marker
-
-
-def _is_fence_closer(line: str, open_fence: str) -> bool:
-    match = _CLOSING_FENCE_RE.match(line)
-    if not match:
-        return False
-    marker = match.group(1)
-    return marker[0] == open_fence[0] and len(marker) >= len(open_fence) and line[match.end() :].strip(" \t") == ""
-
-
-def _unwrap_soft_paragraphs(lines: list[str]) -> list[str]:
-    """Join soft-wrapped prose lines inside paragraphs before sanitization to match `dprint`."""
-    merged: list[str] = []
-    open_fence: str | None = None
-    in_paragraph = False
-    for line in lines:
-        if open_fence is None:
-            if opener := _is_fence_opener(line):
-                open_fence = opener
-                in_paragraph = False
-                merged.append(line.rstrip())
-                continue
-        else:
-            if _is_fence_closer(line, open_fence):
-                open_fence = None
-            merged.append(line.rstrip())
-            continue
-
-        stripped = line.strip()
-        if not stripped:
-            in_paragraph = False
-            merged.append("")
-            continue
-        if _BLOCK_START_RE.match(line) or _SETEXT_UNDERLINE_RE.match(line):
-            in_paragraph = False
-            merged.append(line.rstrip())
-            continue
-        if in_paragraph and merged and not merged[-1].endswith("\\"):
-            merged[-1] = f"{merged[-1]} {stripped}"
-        else:
-            merged.append(line.rstrip())
-            in_paragraph = True
-    return merged
-
-
-def sanitize_markdown_body(text: str) -> str:
-    """Escape untrusted Markdown/HTML in scrubbed docstring bodies strictly for `.md` emission."""
-    if not text:
-        return ""
-    unwrapped = _unwrap_soft_paragraphs(text.split("\n"))
-    out_lines: list[str] = []
-    open_fence: str | None = None
-    for line in unwrapped:
-        if open_fence is None:
-            if opener := _is_fence_opener(line):
-                open_fence = opener
-                out_lines.append(line.rstrip())
-                continue
-            out_lines.append(_sanitize_markdown_line(line).rstrip())
-        else:
-            if _is_fence_closer(line, open_fence):
-                open_fence = None
-            out_lines.append(line.rstrip())
-    if open_fence is not None:
-        out_lines.append(open_fence)
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
-
-
-def _escape_md_inline_prose(text: str, *, at_start: bool) -> str:
-    out: list[str] = []
-    n = len(text)
-    for idx, ch in enumerate(text):
-        if ch == "_":
-            intraword = idx > 0 and idx + 1 < n and text[idx - 1].isalnum() and text[idx + 1].isalnum()
-            out.append(ch if intraword else "\\_")
-        elif ch == "#":
-            out.append("\\#" if at_start and not text[:idx].strip() else ch)
-        elif ch in "\\`[]<>!*~":
-            out.append(f"\\{ch}")
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def escape_md_item_text(text: str) -> str:
-    """Escape Markdown/HTML in bullet item text while preserving balanced inline code spans and mid-line `#`."""
-    cleaned = strip_html_comments(text)
-    return "".join(
-        seg if is_code else _escape_md_inline_prose(seg, at_start=(idx == 0))
-        for idx, (is_code, seg) in enumerate(split_inline_code_spans(cleaned))
-    )
-
-
-def escape_md_inline(text: str) -> str:
-    """Escape Markdown structural, HTML, link, image, and table-pipe chars while preserving intraword underscores."""
-    out: list[str] = []
-    n = len(text)
-    for idx, ch in enumerate(text):
-        if ch == "_":
-            intraword = idx > 0 and idx + 1 < n and text[idx - 1].isalnum() and text[idx + 1].isalnum()
-            out.append(ch if intraword else "\\_")
-        elif ch in "\\`[]<>!#*~|":
-            out.append(f"\\{ch}")
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def escape_md_heading(text: str, *, escape_pipes: bool = False) -> str:
-    """Escape characters that could break headings, HTML, links, or table cells while preserving inline code."""
-    text = strip_html_comments(text)
-    parts: list[str] = []
-    for is_code, seg in split_inline_code_spans(text):
-        if is_code:
-            parts.append(_PIPE_BS_RE.sub(lambda m: m.group(1) * 2 + r"\|", seg) if escape_pipes else seg)
-        else:
-            escaped = seg.replace("\\", "\\\\").replace("`", "\\`")
-            escaped = _HTML_OPEN_RE.sub("&lt;", escaped)
-            escaped = escaped.replace("!", "\\!").replace("[", "\\[").replace("]", "\\]")
-            if escape_pipes:
-                escaped = escaped.replace("|", "\\|")
-            parts.append(escaped)
-    return "".join(parts)
-
-
-def escape_md_table_cell(text: str) -> str:
-    """Escape Markdown table cell prose while preserving inline code spans."""
-    return escape_md_heading(text, escape_pipes=True)
-
-
-def format_code_span(text: str, *, in_table: bool = False) -> str:
-    """Wrap text in a CommonMark-safe variable-length backtick span."""
-    if not text:
-        return "" if in_table else '`""`'
-    content = _PIPE_BS_RE.sub(lambda m: m.group(1) * 2 + r"\|", text) if in_table else text
-    max_run = 0
-    current = 0
-    for ch in content:
-        if ch == "`":
-            current += 1
-            max_run = max(max_run, current)
-        else:
-            current = 0
-    fence = "`" * (max_run + 1)
-    if content[0] in ("`", " ") or content[-1] in ("`", " "):
-        return f"{fence} {content} {fence}"
-    return f"{fence}{content}{fence}"
-
-
-def encode_md_link_path(posix_path: str) -> str:
-    """Percent-encode POSIX path segments so links cannot break Markdown syntax."""
-    return "/".join(quote(segment, safe="._-~") for segment in posix_path.split("/"))
 
 
 def _strip_test_affixes(name: str) -> str:

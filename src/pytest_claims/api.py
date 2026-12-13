@@ -26,9 +26,6 @@ from pytest_claims.models import (
 )
 from pytest_claims.sanitize import (
     MAX_RAW_CAPTURE_LEN,
-    MAX_RECORDS_PER_CASE,
-    MAX_STEP_DEPTH,
-    MAX_STEPS_PER_CASE,
     TRUNCATION_MARKER,
     VALID_ID_RE,
     MaskedValue,
@@ -41,6 +38,9 @@ from pytest_claims.sanitize import (
 )
 
 CLAIM_MARKER = "claims"
+MAX_STEPS_PER_CASE = 100
+MAX_STEP_DEPTH = 8
+MAX_RECORDS_PER_CASE = 50
 
 type RecordScalar = bool | int | float | str | Path | MaskedValue | enum.Enum | None
 type RecordValue = RecordScalar | Sequence[RecordValue] | AbstractSet[RecordScalar] | Mapping[str, RecordValue]
@@ -126,7 +126,7 @@ class CallCollector:
             self._pending_records.append(("text_str", None, TRUNCATION_MARKER))
             self.records_truncated = True
             return
-        clean_key = sanitize_single_line(key, self.scrubber, max_len=128)
+        clean_key = sanitize_single_line(key, self.scrubber, max_len=MAX_RAW_CAPTURE_LEN)
         if not clean_key:
             return
         force_mask = should_mask_entry(key, value)

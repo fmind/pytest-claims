@@ -57,7 +57,7 @@ run = [
 [tasks.claims]
 description = "Run claim tests and regenerate claims/"
 env.TZ = "UTC"
-run = "{{vars.uv}} pytest tests/claims --claims"
+run = "{{vars.uv}} pytest tests/claims -n auto --dist loadscope --claims"
 
 [tasks.clean]
 alias = "n"

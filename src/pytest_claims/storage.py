@@ -6,14 +6,13 @@ import contextlib
 import difflib
 import json
 import os
+import re
 import stat
 import tempfile
 from pathlib import Path
 
-from pytest_claims.models import SCHEMA_VERSION, SUPPORTED_OWNERSHIP_SCHEMA_VERSIONS, VALID_FORMATS
+from pytest_claims.models import SCHEMA_VERSION, VALID_FORMATS
 from pytest_claims.sanitize import (
-    GENERATED_FILE_RE,
-    MAX_INDEX_JSON_BYTES,
     RESERVED_SLUGS,
     VALID_SLUG_RE,
 )
@@ -23,6 +22,8 @@ INDEX_MD_REL = "README.md"
 INDEX_JSON_REL = "json/index.json"
 JSON_SUBDIR = "json"
 MAX_DIFF_LINES = 40
+MAX_INDEX_JSON_BYTES = 1_048_576
+GENERATED_FILE_RE = re.compile(r"\A(?:README\.md|json/index\.json|[a-z0-9-]+\.md|json/[a-z0-9-]+\.json)\Z")
 
 
 def has_context_file(claims_dir: Path) -> bool:
@@ -227,7 +228,7 @@ def _read_regular_bytes_nofollow(path: Path, *, max_bytes: int) -> tuple[bool, b
     return True, raw_bytes
 
 
-def read_owned_files(claims_dir: Path, *, allow_supported_versions: bool = True) -> set[str]:
+def read_owned_files(claims_dir: Path) -> set[str]:
     """Read and strictly validate `claims/json/index.json` to derive owned files without following symlinks."""
     claims_resolved = claims_dir.resolve()
     _ensure_regular_subdir_if_exists(claims_resolved, JSON_SUBDIR)
@@ -249,8 +250,7 @@ def read_owned_files(claims_dir: Path, *, allow_supported_versions: bool = True)
     if type(version) is not int:
         msg = f"Unsupported or missing schema_version in {index_path}; refusing to overwrite or prune"
         raise RuntimeError(msg)
-    allowed = SUPPORTED_OWNERSHIP_SCHEMA_VERSIONS if allow_supported_versions else frozenset({SCHEMA_VERSION})
-    if version not in allowed:
+    if version != SCHEMA_VERSION:
         msg = f"Unsupported schema_version {version} in {index_path}; expected {SCHEMA_VERSION}"
         raise SchemaVersionMismatchError(msg)
     raw_modules = parsed.get("modules")
@@ -385,7 +385,7 @@ def _check_single_claim_file(
     return f"outdated: {filename}", (filename, actual_str, expected_str)
 
 
-def check_claims_dir_with_diff(
+def check_claims_dir(
     claims_dir: Path,
     rootpath: Path,
     files: dict[str, str],
@@ -425,18 +425,6 @@ def check_claims_dir_with_diff(
     diffs.extend(f"stale: {stale}" for stale in sorted(owned_before - validated_names) if (safe_dir / stale).exists())
 
     return diffs, format_check_diff(diff_pairs) if diff_pairs else ""
-
-
-def check_claims_dir(
-    claims_dir: Path,
-    rootpath: Path,
-    files: dict[str, str],
-    *,
-    has_json: bool = True,
-) -> list[str]:
-    """Verify existing claims directory matches rendered files without writing to disk."""
-    diffs, _ = check_claims_dir_with_diff(claims_dir, rootpath, files, has_json=has_json)
-    return diffs
 
 
 def write_claims_dir(

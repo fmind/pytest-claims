@@ -5,29 +5,30 @@ from __future__ import annotations
 import enum
 import json
 import math
+import re
 from pathlib import Path
 
 import pytest
 
 from pytest_claims.api import masked
-from pytest_claims.sanitize import (
-    MAX_INDEX_JSON_BYTES,
-    REDACTED_PLACEHOLDER,
-    PathScrubber,
-    derive_claim_id,
-    derive_module_slug,
+from pytest_claims.render import (
     encode_md_link_path,
     escape_md_heading,
     escape_md_inline,
     escape_md_item_text,
-    escape_md_table_cell,
     format_code_span,
+    sanitize_markdown_body,
+)
+from pytest_claims.sanitize import (
+    REDACTED_PLACEHOLDER,
+    PathScrubber,
+    derive_claim_id,
+    derive_module_slug,
     harvest_secrets,
     is_sensitive_key,
     normalize_parametrize_value,
     normalize_record_value,
     sanitize_docstring,
-    sanitize_markdown_body,
     sanitize_single_line,
     scrub_json_value,
     scrub_secrets,
@@ -36,9 +37,9 @@ from pytest_claims.sanitize import (
     strip_unsafe_unicode,
 )
 from pytest_claims.storage import (
+    MAX_INDEX_JSON_BYTES,
     SchemaVersionMismatchError,
     check_claims_dir,
-    check_claims_dir_with_diff,
     confine_subdir,
     read_owned_files,
     write_claims_dir,
@@ -393,7 +394,7 @@ def test_read_owned_files_rejects_tampered_index_symlinks_and_version_mismatch(t
     (json_dir / "index.json").write_text(json.dumps({"schema_version": 99, "modules": []}), encoding="utf-8")
     with pytest.raises(SchemaVersionMismatchError, match="schema_version 99"):
         read_owned_files(claims_dir)
-    diffs, _ = check_claims_dir_with_diff(
+    diffs, _ = check_claims_dir(
         claims_dir,
         repo,
         {
@@ -693,6 +694,28 @@ x = 1
     assert r"[x]\(https://example.com/\`)" in cleaned_link
 
 
+def test_gfm_table_codespan_html_injection_is_neutralized(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    delimiter_only_re = re.compile(
+        r"^(?:[ \t]*>[ \t]*|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]*(?=.*\|)(?=.*-)[\s|:-]+$"
+    )
+
+    payloads = [
+        '| `x | <img src="https://evil.example/px.png">` |\n| - | - |',
+        '| a | b |\n| - | - |\n| `x | <img src="https://evil.example/px.png">` |',
+        'a | b\n- | -\n`x | <img src="https://evil.example/px.png">` | y',
+        '`x | <img src="https://evil.example/px.png">` |\n- |',
+        '> | a | b |\n> | - | - |\n> | `x | <img src="https://evil.example/px.png">` |',
+        '- | a | b |\n  | - | - |\n  | `x | <img src="https://evil.example/px.png">` |',
+    ]
+    for payload in payloads:
+        cleaned = sanitize_markdown_body(sanitize_docstring(payload, scrubber))
+        assert not any(delimiter_only_re.match(line) for line in cleaned.splitlines()), cleaned
+
+    prose = "Uses `str | None` and `cmd | grep` safely."
+    assert sanitize_markdown_body(sanitize_docstring(prose, scrubber)) == prose
+
+
 def test_docstring_json_stays_unescaped_while_markdown_escapes_html(tmp_path: Path) -> None:
     scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
     raw = "Reads [default] from <dir>/app.toml."
@@ -701,7 +724,7 @@ def test_docstring_json_stays_unescaped_while_markdown_escapes_html(tmp_path: Pa
 
     rendered = sanitize_markdown_body(plain)
     assert rendered == "Reads [default] from &lt;dir>/app.toml."
-    assert escape_md_table_cell("a|b `c|d` <x>") == r"a\|b `c\|d` &lt;x>"
+    assert escape_md_heading("a|b `c|d` <x>", escape_pipes=True) == r"a\|b `c\|d` &lt;x>"
 
 
 def test_path_scrubber_preserves_urls_nonroot_cwd_and_posix_forms(tmp_path: Path) -> None:
@@ -780,13 +803,13 @@ def test_write_and_check_claims_dir_reject_symlink_parent_and_produce_diff(tmp_p
         write_claims_dir(sub, repo, files)
 
     claims_dir = repo / "claims"
-    assert check_claims_dir(claims_dir, repo, files) == ["missing: README.md", "missing: json/index.json"]
+    assert check_claims_dir(claims_dir, repo, files)[0] == ["missing: README.md", "missing: json/index.json"]
     write_claims_dir(claims_dir, repo, files)
-    assert check_claims_dir(claims_dir, repo, files) == []
+    assert check_claims_dir(claims_dir, repo, files) == ([], "")
 
-    # Mutate content on disk: check_claims_dir_with_diff detects drift and emits unified diff without writing.
+    # Mutate content on disk: check_claims_dir detects drift and emits unified diff without writing.
     (claims_dir / "README.md").write_text("# Stale\n", encoding="utf-8")
-    diffs, unified = check_claims_dir_with_diff(claims_dir, repo, files)
+    diffs, unified = check_claims_dir(claims_dir, repo, files)
     assert diffs == ["outdated: README.md"]
     assert "-# Stale" in unified
     assert "+# Claims" in unified
@@ -794,7 +817,7 @@ def test_write_and_check_claims_dir_reject_symlink_parent_and_produce_diff(tmp_p
 
     # CRLF line endings must be detected as byte drift by check_claims_dir.
     (claims_dir / "README.md").write_bytes(b"# Claims\r\n")
-    assert check_claims_dir(claims_dir, repo, files) == ["outdated: README.md"]
+    assert check_claims_dir(claims_dir, repo, files)[0] == ["outdated: README.md"]
 
     # Regular file target or parent must fail closed with RuntimeError, not uncaught OSError.
     regular_file = repo / "README.md"
@@ -803,3 +826,115 @@ def test_write_and_check_claims_dir_reject_symlink_parent_and_produce_diff(tmp_p
         write_claims_dir(regular_file, repo, files)
     with pytest.raises(ValueError, match="non-directory"):
         write_claims_dir(regular_file / "sub", repo, files)
+
+
+def test_unicode_obfuscated_sensitive_keys_are_redacted_and_harvested(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    for obfuscated in ("pass\u200bword", "to\x1b[31mken", "api_\u202ekey"):
+        assert is_sensitive_key(obfuscated) is True
+
+    secrets: set[str] = set()
+    first_val = "example-first-1111"
+    second_val = "example-second-2222"
+    normalized = normalize_record_value(
+        {"password": first_val, "pass\u200bword": second_val},
+        scrubber,
+        secret_sink=secrets,
+    )
+    assert normalized == {"password": "***"}
+    assert first_val in secrets
+    assert second_val in secrets
+
+
+def test_oversized_single_line_secret_scrubbed_across_raw_capture_truncation(tmp_path: Path) -> None:
+    from pytest_claims.sanitize import MAX_RAW_CAPTURE_LEN
+
+    scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
+    big_secret = "S" * MAX_RAW_CAPTURE_LEN
+    secrets: set[str] = set()
+    normalize_record_value(masked(big_secret), scrubber, secret_sink=secrets)
+
+    truncated_raw = f"Bearer {big_secret}"[:MAX_RAW_CAPTURE_LEN]
+    scrubbed = sanitize_single_line(truncated_raw, scrubber, secret_values=secrets)
+    assert "SSSSSSSS" not in scrubbed
+    assert scrubbed == "Bearer ***"
+
+    # Shorter surviving secret prefix (< 400 chars) after whitespace compaction or key truncation must also scrub.
+    medium_secret = "M" * 500
+    med_secrets: set[str] = set()
+    normalize_record_value(masked(medium_secret), scrubber, secret_sink=med_secrets)
+    shifted_raw = ((" " * 3800) + medium_secret)[:MAX_RAW_CAPTURE_LEN]
+    scrubbed_shifted = sanitize_single_line(shifted_raw, scrubber, secret_values=med_secrets)
+    assert "MMMMMMMM" not in scrubbed_shifted
+    assert scrubbed_shifted == "***"
+
+    # 200-char secret sliced at MAX_RAW_CAPTURE_LEN leaving >= 16 chars must also scrub.
+    jwt_secret = "J" * 200
+    jwt_secrets: set[str] = set()
+    normalize_record_value(masked(jwt_secret), scrubber, secret_sink=jwt_secrets)
+    jwt_raw = ((" " * 4000) + jwt_secret)[:MAX_RAW_CAPTURE_LEN]
+    scrubbed_jwt = sanitize_single_line(jwt_raw, scrubber, secret_values=jwt_secrets)
+    assert "JJJJJJJJ" not in scrubbed_jwt
+    assert scrubbed_jwt == "***"
+
+
+def test_render_source_label_strips_unsafe_unicode_and_newlines() -> None:
+    from pytest_claims.models import SourceLocation
+    from pytest_claims.render import _format_source_label
+
+    dirty = SourceLocation(path="tests/claims/test_a\n\n<img src=x>\u202e.py")
+    label = _format_source_label(dirty)
+    assert "\n" not in label
+    assert "\u202e" not in label
+
+
+def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_ids() -> None:
+    from pytest_claims.aggregate import NodeExecution, build_reports
+
+    meta_a = {
+        "base_declared_status": "implemented",
+        "claim_id": "MOD-A",
+        "declared_status": "implemented",
+        "id_explicit": True,
+        "is_parametrized": False,
+        "module_description": "First paragraph.\n\nSecond paragraph.",
+        "module_title": "Module",
+        "params": [],
+        "qualname": "test_a",
+        "section": None,
+        "section_description": "",
+        "slug": "mod",
+        "source": {"path": "tests/claims/test_mod.py"},
+        "summary": "",
+        "tags": ["core"],
+        "title": "Claim A",
+    }
+    meta_b = {
+        **meta_a,
+        "claim_id": "MOD-B",
+        "qualname": "test_b",
+        "title": "Claim B",
+        "declared_status": "todo",
+        "base_declared_status": "todo",
+    }
+    modules, index = build_reports(
+        {
+            "tests/claims/test_mod.py::test_b": NodeExecution(meta=meta_b, statuses=["todo"], reason="planned"),
+            "tests/claims/test_mod.py::test_a": NodeExecution(meta=meta_a, statuses=["implemented"]),
+        },
+        formats=("json", "markdown"),
+    )
+    assert [c.id for c in modules[0].claims] == ["MOD-A", "MOD-B"]
+    assert index.modules[0].summary == "First paragraph."
+    assert len(index.open_items) == 1
+    assert index.open_items[0].claim_id == "MOD-B"
+
+    dup_meta = {**meta_a, "qualname": "test_dup"}
+    with pytest.raises(ValueError, match="Duplicate claim ID 'MOD-A'"):
+        build_reports(
+            {
+                "tests/claims/test_mod.py::test_a": NodeExecution(meta=meta_a, statuses=["implemented"]),
+                "tests/claims/test_mod.py::test_dup": NodeExecution(meta=dup_meta, statuses=["implemented"]),
+            },
+            formats=("json", "markdown"),
+        )

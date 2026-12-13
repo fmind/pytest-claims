@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 SCHEMA_VERSION = 1
-SUPPORTED_OWNERSHIP_SCHEMA_VERSIONS: frozenset[int] = frozenset({1})
 
 OutputFormat = Literal["json", "markdown"]
 VALID_FORMATS: frozenset[str] = frozenset({"json", "markdown"})

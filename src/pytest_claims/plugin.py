@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import inspect
-import json
-from collections.abc import Generator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Generator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 
+from pytest_claims.aggregate import NodeExecution, build_reports
 from pytest_claims.api import (
     CLAIM_MARKER,
     CallCollector,
@@ -22,38 +22,30 @@ from pytest_claims.models import (
     DEFAULT_FORMATS,
     STATUS_SEVERITY,
     VALID_FORMATS,
-    CaseRecord,
-    ClaimRecord,
     ClaimStatus,
     DeclaredStatus,
     IndexReport,
     JsonValue,
     ModuleReport,
-    ModuleSummary,
-    OpenItem,
     OutputFormat,
     RecordEntry,
     SourceLocation,
-    StatusCounts,
     StepRecord,
-    TagSummary,
     worst_status,
 )
 from pytest_claims.render import (
-    compute_module_claim_anchors,
-    extract_module_summary,
     render_index_json,
     render_index_markdown,
     render_module_json,
     render_module_markdown,
 )
 from pytest_claims.sanitize import (
-    MAX_CASES_PER_CLAIM,
     MAX_RAW_CAPTURE_LEN,
     VALID_ID_RE,
     PathScrubber,
     derive_claim_id,
     derive_module_slug,
+    has_unsafe_unicode,
     normalize_parametrize_value,
     sanitize_docstring,
     sanitize_heading_text,
@@ -66,13 +58,14 @@ from pytest_claims.storage import (
     INDEX_JSON_REL,
     INDEX_MD_REL,
     JSON_SUBDIR,
-    check_claims_dir_with_diff,
+    check_claims_dir,
     confine_subdir,
     has_context_file,
     write_claims_dir,
 )
 
 _USER_PROP_KEY = "pytest_claims"
+_PARSED_MARK_KEY: pytest.StashKey[_ParsedMark] = pytest.StashKey()
 _CLAIM_META_KEY: pytest.StashKey[_ParsedClaimMeta] = pytest.StashKey()
 _COLLECTOR_KEY: pytest.StashKey[CallCollector] = pytest.StashKey()
 _META_SENT_KEY: pytest.StashKey[bool] = pytest.StashKey()
@@ -145,16 +138,6 @@ class _ParsedClaimMeta:
             "tags": list(self.tags),
             "title": self.title,
         }
-
-
-@dataclass
-class _NodeExecution:
-    meta: dict[str, Any] | None = None
-    statuses: list[ClaimStatus] = field(default_factory=list)
-    steps: tuple[StepRecord, ...] = ()
-    records: tuple[RecordEntry, ...] = ()
-    reason: str | None = None
-    reason_severity: int = -1
 
 
 def _validate_single_mark(
@@ -271,6 +254,9 @@ def _resolve_source_location(item: pytest.Item, rootpath: Path, *, include_lines
     if not item_resolved.is_relative_to(root_resolved):
         return None
     rel_posix = item_resolved.relative_to(root_resolved).as_posix()
+    if has_unsafe_unicode(rel_posix):
+        msg = f"Claim source path {rel_posix!r} contains unsafe control or formatting characters"
+        raise pytest.UsageError(msg)
     line: int | None = None
     if include_lines:
         _, lineno, _ = item.location
@@ -288,7 +274,7 @@ def _extract_parametrize_params(
     secret_sink: set[str] = set()
     captured: list[tuple[str, JsonValue]] = []
     for key in sorted(callspec.params):
-        clean_key = sanitize_single_line(str(key), scrubber, max_len=128)
+        clean_key = sanitize_single_line(str(key), scrubber, max_len=MAX_RAW_CAPTURE_LEN)
         raw_val = callspec.params[key]
         ok, norm = normalize_parametrize_value(
             raw_val,
@@ -379,13 +365,26 @@ def _collect_report_under_claims_root(report: pytest.CollectReport, rootpath: Pa
     return False
 
 
+def _extract_xfail_message(call: pytest.CallInfo[Any]) -> str:
+    if call.excinfo is None:
+        return ""
+    raw = str(call.excinfo.value).strip()
+    return raw.splitlines()[0].strip() if raw else ""
+
+
+def _clear_todo_subtest_xpass(item: pytest.Item, call: pytest.CallInfo[Any], report: pytest.TestReport) -> None:
+    if _TODO_ITEM_KEY in item.stash and call.excinfo is None and report.failed and not item.config.option.runxfail:
+        report.outcome = "passed"
+        report.longrepr = None
+
+
 def _classify_subtest_raw(report: pytest.TestReport, call: pytest.CallInfo[Any]) -> tuple[ClaimStatus, str | None]:
     if call.excinfo is None:
         return "implemented", None
     if call.excinfo.errisinstance(pytest.skip.Exception):
         return "skipped", _extract_first_error_line(report, call) or "skipped"
     if call.excinfo.errisinstance(pytest.xfail.Exception):
-        raw_msg = _extract_first_error_line(report, call) or ""
+        raw_msg = _extract_xfail_message(call)
         return "skipped", f"xfail: {raw_msg}" if raw_msg else "xfail"
     return "broken", _extract_first_error_line(report, call) or "subtest failed"
 
@@ -403,7 +402,7 @@ def _classify_non_call(
         raw_reason = _extract_first_error_line(report, call) or meta.declared_reason or "skipped"
         return "skipped", sanitize_single_line(raw_reason, scrubber, secret_values=secrets)
     if call.excinfo.errisinstance(pytest.xfail.Exception) and call.when == "setup":
-        raw_msg = _extract_first_error_line(report, call) or meta.declared_reason or ""
+        raw_msg = _extract_xfail_message(call) or meta.declared_reason or ""
         if meta.declared_status == "todo":
             return "todo", sanitize_single_line(raw_msg or "todo", scrubber, secret_values=secrets)
         reason = f"xfail: {raw_msg}" if raw_msg else "xfail"
@@ -474,12 +473,6 @@ def _classify_phase(
     return phase_status, phase_reason
 
 
-def _case_sort_key(case: CaseRecord) -> tuple[str, str, str, str, str]:
-    steps_key = json.dumps([s.to_dict() for s in case.steps], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    recs_key = json.dumps([r.to_dict() for r in case.records], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return (case.canonical_params_key(), case.status, case.reason or "", steps_key, recs_key)
-
-
 def _parse_forbidden_fixtures(raw: object) -> frozenset[str]:
     if raw is None:
         return frozenset()
@@ -502,12 +495,14 @@ class _AlwaysOnLifecyclePlugin:
         *,
         reporting_enabled: bool,
         forbid_fixtures: frozenset[str] = frozenset(),
+        claims_root: Path | None = None,
     ) -> None:
         self.config = config
         self.raw_rootpath = Path(config.rootpath)
         self.reporting_enabled = reporting_enabled
         self.forbid_fixtures = forbid_fixtures
-        self._resolved_claims_root: Path | None = None
+        self._resolved_claims_root: Path | None = claims_root
+        self._active_claim_nodeid: str | None = None
 
     def _get_claims_root(self) -> tuple[str, Path]:
         raw_root_opt = self.config.getoption("--claims-root")
@@ -541,6 +536,7 @@ class _AlwaysOnLifecyclePlugin:
                         )
                         raise pytest.UsageError(msg)
             parsed = _parse_claim_mark(item)
+            item.stash[_PARSED_MARK_KEY] = parsed
             if not parsed.has_mark:
                 continue
             raw_root, claims_root = self._get_claims_root()
@@ -558,28 +554,119 @@ class _AlwaysOnLifecyclePlugin:
                 item.add_marker(pytest.mark.skip(reason=parsed.reason or "skipped"))
 
     @pytest.hookimpl(hookwrapper=True)
-    def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, Any, None]:
-        if self.reporting_enabled or _TODO_ITEM_KEY not in item.stash:
+    def pytest_runtest_protocol(
+        self,
+        item: pytest.Item,
+        nextitem: pytest.Item | None,
+    ) -> Generator[None, Any, None]:
+        del nextitem
+        if not self.forbid_fixtures:
             yield
             return
-        item.stash[_IN_CALL_KEY] = True
+        _, claims_root = self._get_claims_root()
+        if not item.path.resolve().is_relative_to(claims_root):
+            yield
+            return
+        prev = self._active_claim_nodeid
+        self._active_claim_nodeid = item.nodeid
         try:
-            outcome = yield
+            yield
         finally:
-            item.stash[_IN_CALL_KEY] = False
-        if outcome.excinfo is None and _TODO_SUBTEST_FAIL_KEY in item.stash:
-            outcome.force_exception(AssertionError(item.stash[_TODO_SUBTEST_FAIL_KEY]))
+            self._active_claim_nodeid = prev
+
+    @staticmethod
+    def _abort_forbidden_fixture(nodeid: str, fixture_name: str) -> NoReturn:
+        msg = (
+            f"Claim test {nodeid} uses forbidden fixture(s): {fixture_name}; "
+            "remove them or update claims_forbid_fixtures"
+        )
+        pytest.exit(msg, returncode=pytest.ExitCode.USAGE_ERROR)
+
+    def _guard_request(self, request: pytest.FixtureRequest, nodeid: str) -> Callable[[], None]:
+        orig = request.getfixturevalue
+        forbid = self.forbid_fixtures
+
+        def _checked_getfixturevalue(argname: str) -> Any:
+            if argname in forbid:
+                self._abort_forbidden_fixture(nodeid, argname)
+            return orig(argname)
+
+        cast(Any, request).getfixturevalue = _checked_getfixturevalue
+
+        def _restore() -> None:
+            cast(Any, request).getfixturevalue = orig
+
+        return _restore
+
+    def _maybe_guard_item_request(self, item: pytest.Item) -> Callable[[], None] | None:
+        if not self.forbid_fixtures or self._active_claim_nodeid is None:
+            return None
+        funcargs = getattr(item, "funcargs", None)
+        req = funcargs.get("request") if isinstance(funcargs, Mapping) else None
+        if isinstance(req, pytest.FixtureRequest):
+            return self._guard_request(req, self._active_claim_nodeid)
+        return None
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_fixture_setup(
+        self,
+        fixturedef: pytest.FixtureDef[Any],
+        request: pytest.FixtureRequest,
+    ) -> Generator[None, Any, None]:
+        if not self.forbid_fixtures:
+            yield
+            return
+        nodeid = self._active_claim_nodeid
+        if nodeid is None:
+            _, claims_root = self._get_claims_root()
+            req_path = getattr(request, "path", None)
+            if isinstance(req_path, Path) and req_path.resolve().is_relative_to(claims_root):
+                nodeid = str(getattr(request.node, "nodeid", req_path))
+        if nodeid is None:
+            yield
+            return
+        if fixturedef.argname in self.forbid_fixtures:
+            self._abort_forbidden_fixture(nodeid, fixturedef.argname)
+        restore = self._guard_request(request, nodeid)
+        try:
+            yield
+        finally:
+            restore()
 
     @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, Any, None]:
+        restore_req = self._maybe_guard_item_request(item)
+        try:
+            if self.reporting_enabled or _TODO_ITEM_KEY not in item.stash:
+                yield
+                return
+            if _TODO_SUBTEST_FAIL_KEY in item.stash:
+                del item.stash[_TODO_SUBTEST_FAIL_KEY]
+            item.stash[_IN_CALL_KEY] = True
+            try:
+                outcome = yield
+            finally:
+                item.stash[_IN_CALL_KEY] = False
+                subtest_fail = item.stash.get(_TODO_SUBTEST_FAIL_KEY, None)
+                if _TODO_SUBTEST_FAIL_KEY in item.stash:
+                    del item.stash[_TODO_SUBTEST_FAIL_KEY]
+            if outcome.excinfo is None and subtest_fail is not None:
+                outcome.force_exception(AssertionError(subtest_fail))
+        finally:
+            if restore_req is not None:
+                restore_req()
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo[Any]) -> Generator[None, Any, None]:
         outcome = yield
         if self.reporting_enabled or call.when != "call" or not item.stash.get(_IN_CALL_KEY, False):
             return
+        report = cast(pytest.TestReport, outcome.get_result())
+        _clear_todo_subtest_xpass(item, call, report)
         if _TODO_ITEM_KEY not in item.stash or call.excinfo is None:
             return
         if call.excinfo.errisinstance(pytest.skip.Exception) or call.excinfo.errisinstance(pytest.xfail.Exception):
             return
-        report = cast(pytest.TestReport, outcome.get_result())
         if _TODO_SUBTEST_FAIL_KEY not in item.stash:
             item.stash[_TODO_SUBTEST_FAIL_KEY] = _extract_first_error_line(report, call) or "subtest failed"
 
@@ -639,7 +726,7 @@ class ClaimsReporter:
         self._scrubber: PathScrubber | None = None
         self._initial_claim_count = 0
         self._collected_claim_nodeids: set[str] = set()
-        self._executions: dict[str, _NodeExecution] = {}
+        self._executions: dict[str, NodeExecution] = {}
         self._deselected_claim_count = 0
         self._collection_errors = 0
         self._collection_skipped = 0
@@ -777,7 +864,7 @@ class ClaimsReporter:
         for item in items:
             if not item.path.resolve().is_relative_to(self.claims_root):
                 continue
-            parsed = _parse_claim_mark(item)
+            parsed = item.stash.get(_PARSED_MARK_KEY, None) or _parse_claim_mark(item)
             meta = self._build_claim_meta(
                 item,
                 scrubber=scrubber,
@@ -823,10 +910,10 @@ class ClaimsReporter:
                 self._initial_claim_count = max(self._initial_claim_count, raw_initial)
             raw_deselected = workeroutput.get("pytest_claims_deselected")
             if isinstance(raw_deselected, int):
-                self._deselected_claim_count += raw_deselected
+                self._deselected_claim_count = max(self._deselected_claim_count, raw_deselected)
             raw_skipped = workeroutput.get("pytest_claims_collection_skipped")
             if isinstance(raw_skipped, int):
-                self._collection_skipped += raw_skipped
+                self._collection_skipped = max(self._collection_skipped, raw_skipped)
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, Any, None]:
@@ -849,7 +936,7 @@ class ClaimsReporter:
         if meta.declared_status == "todo" and outcome.excinfo is None and collector.has_failed_subtest:
             outcome.force_exception(AssertionError(collector.first_failed_subtest_reason or "subtest failed"))
 
-    @pytest.hookimpl(hookwrapper=True)
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo[Any]) -> Generator[None, Any, None]:
         outcome = yield
         meta = item.stash.get(_CLAIM_META_KEY, None)
@@ -861,6 +948,7 @@ class ClaimsReporter:
 
         # Mid-call pytest 9 subtest reports are buffered on the collector so secrets collected later still scrub them.
         if call.when == "call" and item.stash.get(_IN_CALL_KEY, False):
+            _clear_todo_subtest_xpass(item, call, report)
             if collector is not None:
                 sub_status, sub_raw_reason = _classify_subtest_raw(report, call)
                 collector.add_subtest_outcome(sub_status, sub_raw_reason)
@@ -917,7 +1005,7 @@ class ClaimsReporter:
         if payload is None:
             return
 
-        node_exec = self._executions.setdefault(report.nodeid, _NodeExecution())
+        node_exec = self._executions.setdefault(report.nodeid, NodeExecution())
         if "meta" in payload and isinstance(payload["meta"], dict):
             node_exec.meta = payload["meta"]
 
@@ -973,182 +1061,6 @@ class ClaimsReporter:
             return f"only {len(self._executions)} of {expected} collected claim tests executed"
         return None
 
-    def _group_executions_by_owner(self) -> dict[tuple[str, str], list[_NodeExecution]]:
-        grouped_claims: dict[tuple[str, str], list[_NodeExecution]] = {}
-        id_owners: dict[str, tuple[str, str]] = {}
-        for node_exec in self._executions.values():
-            if node_exec.meta is None:
-                continue
-            meta = node_exec.meta
-            source_dict = meta.get("source")
-            source_path = str(source_dict["path"]) if isinstance(source_dict, Mapping) else str(meta["slug"])
-            owner_key = (source_path, str(meta["qualname"]))
-            claim_id = str(meta["claim_id"])
-            if claim_id in id_owners and id_owners[claim_id] != owner_key:
-                msg = f"Duplicate claim ID {claim_id!r} shared by {id_owners[claim_id]} and {owner_key}"
-                raise ValueError(msg)
-            id_owners[claim_id] = owner_key
-            grouped_claims.setdefault(owner_key, []).append(node_exec)
-        return grouped_claims
-
-    @staticmethod
-    def _build_claim_record(
-        owner_key: tuple[str, str],
-        owner_execs: list[_NodeExecution],
-    ) -> tuple[str, str, str, ClaimRecord] | None:
-        paired: list[tuple[CaseRecord, dict[str, Any]]] = []
-        for ex in owner_execs:
-            if ex.meta is None:
-                continue
-            raw_params = ex.meta.get("params", [])
-            params = tuple((str(pair[0]), cast(JsonValue, pair[1])) for pair in raw_params)
-            case = CaseRecord(
-                params=params,
-                status=worst_status(ex.statuses or ["implemented"]),
-                steps=ex.steps,
-                records=ex.records,
-                reason=ex.reason,
-            )
-            paired.append((case, ex.meta))
-        if not paired:
-            return None
-        paired.sort(key=lambda pair: _case_sort_key(pair[0]))
-        all_cases = [pair[0] for pair in paired]
-        meta = paired[0][1]
-        expected_sig = (
-            str(meta["claim_id"]),
-            str(meta["title"]),
-            str(meta["summary"]),
-            cast(str | None, meta.get("section")),
-        )
-        for _, other_meta in paired[1:]:
-            other_sig = (
-                str(other_meta["claim_id"]),
-                str(other_meta["title"]),
-                str(other_meta["summary"]),
-                cast(str | None, other_meta.get("section")),
-            )
-            if other_sig != expected_sig:
-                msg = f"Conflicting per-case claim metadata for {owner_key}"
-                raise ValueError(msg)
-
-        claim_status = worst_status(case.status for case in all_cases)
-        omitted_cases = max(0, len(all_cases) - MAX_CASES_PER_CLAIM)
-        if omitted_cases > 0:
-            prioritized = sorted(all_cases, key=lambda c: (-STATUS_SEVERITY[c.status], _case_sort_key(c)))[
-                :MAX_CASES_PER_CLAIM
-            ]
-            bounded_cases = tuple(sorted(prioritized, key=_case_sort_key))
-        else:
-            bounded_cases = tuple(all_cases)
-
-        all_tags = tuple(sorted({str(tag) for _, ex_meta in paired for tag in ex_meta.get("tags", [])}))
-        source = SourceLocation.from_dict(cast(Mapping[str, Any] | None, meta.get("source")))
-        declared = cast(DeclaredStatus, meta.get("base_declared_status", meta["declared_status"]))
-        claim_record = ClaimRecord(
-            id=str(meta["claim_id"]),
-            id_explicit=bool(meta.get("id_explicit")),
-            title=str(meta["title"]),
-            summary=str(meta["summary"]),
-            section=cast(str | None, meta.get("section")),
-            section_description=str(meta.get("section_description", "")),
-            declared_status=declared,
-            status=claim_status,
-            tags=all_tags,
-            source=source,
-            qualname=str(meta["qualname"]),
-            is_parametrized=bool(meta.get("is_parametrized")),
-            cases=bounded_cases,
-            omitted_cases=omitted_cases,
-        )
-        return str(meta["slug"]), str(meta["module_title"]), str(meta["module_description"]), claim_record
-
-    def _build_reports(self) -> tuple[list[ModuleReport], IndexReport]:
-        by_module: dict[str, list[ClaimRecord]] = {}
-        module_info: dict[str, tuple[str, str]] = {}
-        for owner_key, owner_execs in self._group_executions_by_owner().items():
-            built = self._build_claim_record(owner_key, owner_execs)
-            if built is None:
-                continue
-            slug, mod_title, mod_desc, claim_record = built
-            module_info[slug] = (mod_title, mod_desc)
-            by_module.setdefault(slug, []).append(claim_record)
-
-        modules: list[ModuleReport] = []
-        for slug in sorted(by_module):
-            claims = sorted(
-                by_module[slug],
-                key=lambda c: (
-                    0 if c.section is None else 1,
-                    c.section or "",
-                    c.id,
-                    c.title,
-                    c.source.path if c.source is not None else "",
-                    c.qualname,
-                ),
-            )
-            mod_title, mod_desc = module_info[slug]
-            counts = StatusCounts.from_statuses(c.status for c in claims)
-            modules.append(
-                ModuleReport(slug=slug, title=mod_title, description=mod_desc, counts=counts, claims=tuple(claims))
-            )
-
-        return modules, self._build_index_report(modules)
-
-    @staticmethod
-    def _collect_open_items(modules: Sequence[ModuleReport]) -> tuple[OpenItem, ...]:
-        open_items: list[OpenItem] = []
-        for mod in modules:
-            anchors = compute_module_claim_anchors(mod)
-            for claim in mod.claims:
-                if claim.status not in ("broken", "todo"):
-                    continue
-                reason = next(
-                    (case.reason for case in claim.cases if case.status == claim.status and case.reason),
-                    next((case.reason for case in claim.cases if case.reason), None),
-                )
-                open_items.append(
-                    OpenItem(
-                        module_slug=mod.slug,
-                        module_title=mod.title,
-                        claim_id=claim.id,
-                        id_explicit=claim.id_explicit,
-                        title=claim.title,
-                        status=claim.status,
-                        anchor=anchors.get(claim.id, ""),
-                        reason=reason,
-                    )
-                )
-        open_items.sort(key=lambda item: (-STATUS_SEVERITY[item.status], item.module_slug, item.claim_id, item.title))
-        return tuple(open_items)
-
-    @staticmethod
-    def _collect_tag_summaries(modules: Sequence[ModuleReport]) -> tuple[TagSummary, ...]:
-        by_tag: dict[str, list[ClaimStatus]] = {}
-        for mod in modules:
-            for claim in mod.claims:
-                for tag in claim.tags:
-                    by_tag.setdefault(tag, []).append(claim.status)
-        return tuple(TagSummary(tag=tag, counts=StatusCounts.from_statuses(by_tag[tag])) for tag in sorted(by_tag))
-
-    def _build_index_report(self, modules: Sequence[ModuleReport]) -> IndexReport:
-        all_statuses = [c.status for mod in modules for c in mod.claims]
-        return IndexReport(
-            counts=StatusCounts.from_statuses(all_statuses),
-            modules=tuple(
-                ModuleSummary(
-                    slug=m.slug,
-                    title=m.title,
-                    counts=m.counts,
-                    summary=extract_module_summary(m.description),
-                )
-                for m in modules
-            ),
-            open_items=self._collect_open_items(modules),
-            tags=self._collect_tag_summaries(modules),
-            formats=self.formats,
-        )
-
     def _note(self, message: str) -> None:
         self._summary_lines.append(message)
 
@@ -1192,7 +1104,7 @@ class ClaimsReporter:
             self._note("skipped preview due to collection or session error.")
             return
         try:
-            modules, index = self._build_reports()
+            modules, index = build_reports(self._executions, formats=self.formats)
         except ValueError as exc:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -1223,7 +1135,7 @@ class ClaimsReporter:
             return
 
         try:
-            modules, index = self._build_reports()
+            modules, index = build_reports(self._executions, formats=self.formats)
         except ValueError as exc:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -1243,7 +1155,7 @@ class ClaimsReporter:
         counts = index.counts
         try:
             if self.check_only:
-                diffs, unified = check_claims_dir_with_diff(self.claims_dir, self.rootpath, files, has_json=has_json)
+                diffs, unified = check_claims_dir(self.claims_dir, self.rootpath, files, has_json=has_json)
                 if diffs:
                     summary = ", ".join(diffs)
                     self._summary_diff = unified
@@ -1438,14 +1350,11 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError(msg)
 
     forbid_fixtures = _parse_forbidden_fixtures(config.getini("claims_forbid_fixtures"))
+    claims_root: Path | None = None
+    claims_dir: Path | None = None
+    formats: tuple[OutputFormat, ...] = DEFAULT_FORMATS
 
-    if not config.pluginmanager.has_plugin("pytest-claims-lifecycle"):
-        config.pluginmanager.register(
-            _AlwaysOnLifecyclePlugin(config, reporting_enabled=enabled, forbid_fixtures=forbid_fixtures),
-            name="pytest-claims-lifecycle",
-        )
-
-    if enabled and not config.pluginmanager.has_plugin("pytest-claims-reporter"):
+    if enabled:
         raw_rootpath = Path(config.rootpath)
         raw_root = str(config.getini("claims_root")) if raw_root_opt is None else str(raw_root_opt)
         raw_dir = str(config.getini("claims_dir")) if raw_dir_opt is None else str(raw_dir_opt)
@@ -1455,6 +1364,24 @@ def pytest_configure(config: pytest.Config) -> None:
             claims_dir = confine_subdir(raw_rootpath, raw_dir, option_name="--claims-dir")
         except ValueError as exc:
             raise pytest.UsageError(str(exc)) from exc
+
+    if not config.pluginmanager.has_plugin("pytest-claims-lifecycle"):
+        config.pluginmanager.register(
+            _AlwaysOnLifecyclePlugin(
+                config,
+                reporting_enabled=enabled,
+                forbid_fixtures=forbid_fixtures,
+                claims_root=claims_root,
+            ),
+            name="pytest-claims-lifecycle",
+        )
+
+    if (
+        enabled
+        and claims_root is not None
+        and claims_dir is not None
+        and not config.pluginmanager.has_plugin("pytest-claims-reporter")
+    ):
         config.pluginmanager.register(
             ClaimsReporter(
                 config,
