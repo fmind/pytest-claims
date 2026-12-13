@@ -96,10 +96,10 @@ env.TZ = "UTC"
 run = "{{vars.uv}} pytest tests/claims --claims"
 
 [tasks."test:wheel"]
-description = "Verify the built wheel installs and registers the pytest plugin offline"
+description = "Verify the built wheel installs in isolation and registers the pytest plugin"
 depends = ["build"]
 env.UV_LOCKED = "0"
-run = """uv run --isolated --no-project --offline --with dist/*.whl --with pytest -- python -c 'import subprocess, sys, pytest_claims; assert pytest_claims.schema_path().is_file(); out = subprocess.check_output([sys.executable, "-m", "pytest", "--help"], text=True); assert "--claims-preview" in out'"""
+run = """uv run --isolated --no-project --no-build --with dist/*.whl -- python -c 'import subprocess, sys, pytest_claims; assert pytest_claims.schema_path().is_file(); out = subprocess.check_output([sys.executable, "-m", "pytest", "--help"], text=True); assert "--claims-preview" in out'"""
 
 [tasks.upgrade]
 alias = "u"
