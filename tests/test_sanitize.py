@@ -5,7 +5,6 @@ from __future__ import annotations
 import enum
 import json
 import math
-import re
 from pathlib import Path
 
 import pytest
@@ -694,11 +693,30 @@ x = 1
     assert r"[x]\(https://example.com/\`)" in cleaned_link
 
 
+def _is_delimiter_only_line(line: str) -> bool:
+    """Return True if a line is only a GFM table delimiter row (with optional blockquote/list prefixes)."""
+    rest = line
+    while True:
+        stripped = rest.lstrip(" \t")
+        if stripped.startswith(">"):
+            rest = stripped[1:]
+            continue
+        if len(stripped) >= 2 and stripped[0] in "-*+" and stripped[1] in " \t":
+            rest = stripped[2:]
+            continue
+        idx = 0
+        while idx < len(stripped) and idx < 9 and stripped[idx].isdigit():
+            idx += 1
+        if idx > 0 and idx + 1 < len(stripped) and stripped[idx] in ".)" and stripped[idx + 1] in " \t":
+            rest = stripped[idx + 2 :]
+            continue
+        rest = stripped
+        break
+    return bool(rest) and "|" in rest and "-" in rest and set(rest) <= set(" \t|:-")
+
+
 def test_gfm_table_codespan_html_injection_is_neutralized(tmp_path: Path) -> None:
     scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
-    delimiter_only_re = re.compile(
-        r"^(?:[ \t]*>[ \t]*|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]*(?=.*\|)(?=.*-)[\s|:-]+$"
-    )
 
     payloads = [
         '| `x | <img src="https://evil.example/px.png">` |\n| - | - |',
@@ -710,7 +728,7 @@ def test_gfm_table_codespan_html_injection_is_neutralized(tmp_path: Path) -> Non
     ]
     for payload in payloads:
         cleaned = sanitize_markdown_body(sanitize_docstring(payload, scrubber))
-        assert not any(delimiter_only_re.match(line) for line in cleaned.splitlines()), cleaned
+        assert not any(_is_delimiter_only_line(line) for line in cleaned.splitlines()), cleaned
 
     prose = "Uses `str | None` and `cmd | grep` safely."
     assert sanitize_markdown_body(sanitize_docstring(prose, scrubber)) == prose
