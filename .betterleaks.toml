@@ -1,14 +1,20 @@
-# Docs: https://github.com/betterleaks/betterleaks/blob/v1.x/docs/config.md
+# Docs: https://github.com/betterleaks/betterleaks/blob/main/docs/config.md
+# Guarded prefilter skips working-tree caches during `betterleaks fs` while never skipping Git history.
+
+minVersion = "2.0.0"
+
+prefilter = '''
+(attributes["git.sha"] ?? "") == "" && matchesAny(attributes["path"] ?? "", [
+  `^(?:\./)?\.git/`,
+  `^(?:\./)?\.hypothesis/`,
+  `^(?:\./)?\.pytest_cache/`,
+  `^(?:\./)?\.ruff_cache/`,
+  `^(?:\./)?\.ty_cache/`,
+  `^(?:\./)?\.venv/`,
+  `^(?:\./)?dist/`,
+  `(?:^|/)__pycache__/`,
+])
+'''
+
 [extend]
 useDefault = true
-
-# Used by `betterleaks dir .` only; never pass to `betterleaks git`.
-# Never skip `.env*` or `.cache/`.
-[[allowlists]]
-paths = [
-  '''^\.pytest_cache/''',
-  '''^\.ruff_cache/''',
-  '''^\.venv/''',
-  '''^dist/''',
-  '''(?:^|/)__pycache__/''',
-]

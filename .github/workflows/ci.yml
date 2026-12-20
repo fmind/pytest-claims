@@ -35,6 +35,8 @@ jobs:
           persist-credentials: false # no step pushes back to the repository
       - name: Set up mise tools
         uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+        with:
+          version: "2026.12.11"
       - name: Sync locked environment
         env:
           UV_MALWARE_CHECK: "1"
@@ -67,6 +69,7 @@ jobs:
       - name: Set up uv
         uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
         with:
+          version: "2026.12.11"
           tools: uv
           cache: false
       - name: Run full suite and claims check on Python 3.12
@@ -88,6 +91,7 @@ jobs:
       - name: Set up uv
         uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
         with:
+          version: "2026.12.11"
           tools: uv
           cache: false
       - name: Verify claims suite on lowest-direct pytest 9.0
@@ -115,6 +119,8 @@ jobs:
           persist-credentials: false
       - name: Set up mise tools
         uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+        with:
+          version: "2026.12.11"
       - name: Sync locked environment
         env:
           UV_MALWARE_CHECK: "1"
@@ -138,8 +144,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
-          checksum: "b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a"
+          version: "0.14.0"
+          checksum: "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f"
           require-checksums: true
           enable-cache: false
       - name: Sync locked environment
