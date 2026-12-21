@@ -24,23 +24,21 @@ betterleaks = "2.0.3"
 dprint = "0.67.1"
 lefthook = "2.3.1"
 python = "3.15.3"
+# Used implicitly by arbitre (check) to lint workflow run: scripts.
 shellcheck = "0.12.0"
 uv = "0.14.0"
 
 [tasks.all]
-alias = "a"
 description = "Run static checks, unified tests with claims verification, and build"
 run = [{ task = "check" }, { task = "test" }, { task = "build" }]
 
 [tasks.build]
-alias = "b"
 description = "Build the wheel and source distribution"
 sources = ["pyproject.toml", "README.md", "LICENSE", "src/**/*"]
 outputs = ["dist/*.whl", "dist/*.tar.gz"]
 run = "uv build --clear --no-sources"
 
 [tasks.check]
-alias = "c"
 description = "Run all static checks"
 output = "summary"
 run = [
@@ -61,12 +59,10 @@ env.TZ = "UTC"
 run = "{{vars.uv}} pytest tests/claims -n auto --dist loadscope --claims"
 
 [tasks.clean]
-alias = "n"
 description = "Remove build artifacts and caches"
 run = "rm -rf .cache .hypothesis .pytest_cache .ruff_cache .ty_cache dist"
 
 [tasks.format]
-alias = "f"
 description = "Format Python sources, docs, and config files"
 run = [
   "{{vars.uv}} ruff check --select=I --fix-only",
@@ -75,7 +71,6 @@ run = [
 ]
 
 [tasks.install]
-alias = "i"
 description = "Sync the locked environment, refusing known malware, and install git hooks"
 env = { UV_MALWARE_CHECK = "1" }
 run = [
@@ -84,13 +79,11 @@ run = [
 ]
 
 [tasks.test]
-alias = "t"
 description = "Run the full offline test suite and verify claims/ matches without writing"
 env.TZ = "UTC"
 run = "{{vars.uv}} pytest -n auto --dist loadscope --claims-check"
 
 [tasks.upgrade]
-alias = "u"
 description = "Upgrade Python dependencies to latest compatible versions, refusing known malware"
 env = { UV_MALWARE_CHECK = "1" }
 run = "uv sync --all-groups --upgrade"
