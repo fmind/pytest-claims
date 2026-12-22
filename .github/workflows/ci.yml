@@ -34,9 +34,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false # no step pushes back to the repository
       - name: Set up mise tools
-        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
-        with:
-          version: "2026.12.11"
+        uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
       - name: Sync locked environment
         env:
           UV_MALWARE_CHECK: "1"
@@ -67,9 +65,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+        uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
         with:
-          version: "2026.12.11"
           tools: uv
           cache: false
       - name: Run full suite and claims check on Python 3.12
@@ -89,9 +86,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+        uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
         with:
-          version: "2026.12.11"
           tools: uv
           cache: false
       - name: Verify claims suite on lowest-direct pytest 9.0
@@ -118,9 +114,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up mise tools
-        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
-        with:
-          version: "2026.12.11"
+        uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
       - name: Sync locked environment
         env:
           UV_MALWARE_CHECK: "1"
