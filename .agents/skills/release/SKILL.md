@@ -11,12 +11,11 @@ The CD workflow owns PyPI Trusted Publishing, PEP 740 provenance, and GitHub Rel
 
 ## Workflow
 
-### 1. Bump version and changelog
+### 1. Bump version
 
 - Check the current published version on PyPI first.
 - Run `uv version` to update `pyproject.toml` and `uv.lock`.
-- Prepend a curated `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md` without running `git-cliff -o`.
-- Note any breaking API, schema, or Python floor changes in `README.md`.
+- Note any breaking API, schema, or Python floor changes in `README.md` (publish release notes on GitHub Releases from the annotated tag message rather than a tracked `CHANGELOG.md`).
 
 ```bash
 uv version X.Y.Z
@@ -35,7 +34,7 @@ TZ=UTC uv run --locked --python 3.12 pytest --claims-check
 
 ### 3. Tag to publish
 
-- Create an annotated tag pointing at `HEAD` and push it without `--force`.
+- Create an annotated tag pointing at `HEAD` with the release notes in the tag message and push it without `--force`.
 - Watch the CD workflow rerun CI, build in isolation, attest artifacts, and publish.
 
 ```bash

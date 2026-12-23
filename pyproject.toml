@@ -27,7 +27,7 @@ dependencies = ["pytest>=9.0"]
 [project.urls]
 Homepage = "https://github.com/fmind/pytest-claims"
 Repository = "https://github.com/fmind/pytest-claims"
-Changelog = "https://github.com/fmind/pytest-claims/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/fmind/pytest-claims/releases"
 Issues = "https://github.com/fmind/pytest-claims/issues"
 Security = "https://github.com/fmind/pytest-claims/security/policy"
 

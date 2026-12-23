@@ -265,4 +265,4 @@ mise run format                   # format Python, JSON, Markdown, TOML, YAML
 
 See [AGENTS.md](https://github.com/fmind/pytest-claims/blob/main/AGENTS.md) for invariants and release details.
 
-[Live Claims](https://github.com/fmind/pytest-claims/blob/main/claims/README.md) · [Changelog](https://github.com/fmind/pytest-claims/blob/main/CHANGELOG.md) · [Issues](https://github.com/fmind/pytest-claims/issues) · [Security](https://github.com/fmind/pytest-claims/security/policy) · [MIT License](https://github.com/fmind/pytest-claims/blob/main/LICENSE)
+[Live Claims](https://github.com/fmind/pytest-claims/blob/main/claims/README.md) · [Releases](https://github.com/fmind/pytest-claims/releases) · [Issues](https://github.com/fmind/pytest-claims/issues) · [Security](https://github.com/fmind/pytest-claims/security/policy) · [MIT License](https://github.com/fmind/pytest-claims/blob/main/LICENSE)

@@ -112,11 +112,9 @@ jobs:
           path: dist
       - name: Publish GitHub release
         env:
-          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz
           --verify-tag
           --title "$GITHUB_REF_NAME"
-          --generate-notes
-          --notes "See [CHANGELOG.md](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/CHANGELOG.md)."
+          --notes-from-tag

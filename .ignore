@@ -2,4 +2,3 @@
 
 # Low-value search targets for ripgrep/fd (never list Python sources).
 *.lock
-CHANGELOG.md
