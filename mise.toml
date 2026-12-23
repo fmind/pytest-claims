@@ -2,7 +2,7 @@
 # Docs: https://mise.jdx.dev/configuration.html
 
 # Fail early on a mise older than the one CI pins
-min_version = "2026.12.11"
+min_version = "2026.12.12"
 
 [settings]
 lockfile = true
