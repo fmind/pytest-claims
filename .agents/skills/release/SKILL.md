@@ -34,11 +34,12 @@ TZ=UTC uv run --locked --python 3.12 pytest --claims-check
 
 ### 3. Tag to publish
 
-- Create an annotated tag pointing at `HEAD` with the release notes in the tag message and push it without `--force`.
+- Create a signed annotated tag pointing at `HEAD` with `-s --cleanup=verbatim` so Markdown `#` headings in the release notes stay intact, then push it without `--force`.
 - Watch the CD workflow rerun CI, build in isolation, attest artifacts, and publish.
 
 ```bash
-git tag -m vX.Y.Z vX.Y.Z "$(git rev-parse HEAD)"
+git tag -s --cleanup=verbatim -m vX.Y.Z -m "<release notes>" vX.Y.Z "$(git rev-parse HEAD)"
+git tag -v vX.Y.Z
 git push origin refs/tags/vX.Y.Z
 ```
 
@@ -47,7 +48,8 @@ git push origin refs/tags/vX.Y.Z
 - Confirm the peeled tag matches `HEAD`.
 - Confirm the release and PEP 740 provenance appear on PyPI for `pytest-claims`.
 - Confirm the immutable GitHub Release and verify its artifact attestations.
-- Install the published package in an isolated `uv` environment and verify the plugin registers cleanly.
+- If creating the GitHub Release manually with `--notes-from-tag`, run `gh release create` inside the local repo checkout without `-R` or `GH_REPO`.
+- Install the published package in an isolated `uv` environment using `--exclude-newer-package pytest-claims=false` so the 2-day cooldown stays enforced on transitive dependencies.
 - On a transient CD failure, rerun only failed jobs (PyPI upload skips existing files).
 
 ```bash
@@ -62,7 +64,11 @@ for f in "$tmp"/*.whl "$tmp"/*.tar.gz; do
     --source-digest "$release_sha"
 done
 rm -rf "$tmp"
-UV_MALWARE_CHECK=1 uv run --isolated --no-project --refresh --with "pytest-claims==X.Y.Z" -- pytest --help | grep -q -- --claims-preview
+for fname in "pytest_claims-X.Y.Z-py3-none-any.whl" "pytest_claims-X.Y.Z.tar.gz"; do
+  curl -fsS -H "Accept: application/vnd.pypi.integrity.v1+json" \
+    "https://pypi.org/integrity/pytest-claims/X.Y.Z/${fname}/provenance" > /dev/null
+done
+UV_MALWARE_CHECK=1 uv run --isolated --no-project --refresh --exclude-newer-package pytest-claims=false --with "pytest-claims==X.Y.Z" -- pytest --help | grep -q -- --claims-preview
 # on transient CD failure:
 gh run rerun <run-id> --failed
 ```
