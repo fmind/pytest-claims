@@ -211,7 +211,7 @@ def test_write_and_check_claims_dir_lifecycle_pruning_diffs_and_guards(tmp_path:
     with pytest.raises(RuntimeError, match="pre-existing unowned file"):
         write_claims_dir(claims_dir, root, beta_files)
 
-    unowned_target.write_text("# Beta\n", encoding="utf-8")
+    unowned_target.write_bytes(b"# Beta\n")
     write_claims_dir(claims_dir, root, beta_files)
     assert not (claims_dir / "alpha.md").exists()
     assert not (claims_dir / "json" / "alpha.json").exists()
