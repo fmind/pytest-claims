@@ -36,7 +36,7 @@ Generated reports under `claims/` are committed living specifications verified v
 - **Preview claims to stdout**: `TZ=UTC uv run --locked pytest tests/claims/<file>.py --claims-preview`
 - **Regenerate claims**: `mise run claims`
 - **Format**: `mise run format`
-- **Full gate**: `mise run all` (runs checks, tests with claims check, and build; CI sets `UV_NO_EDITABLE=1` to test the installed wheel).
+- **Full gate**: `mise run all` (runs checks, tests with claims check, and build. CI sets `UV_NO_EDITABLE=1` to test the installed wheel).
 - **List tasks**: `mise tasks`
 - **Release**: Follow [release](.agents/skills/release/SKILL.md).
 

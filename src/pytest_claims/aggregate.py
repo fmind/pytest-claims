@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import cast
 
+from pytest_claims.markdown import compute_module_claim_anchors
 from pytest_claims.models import (
     STATUS_SEVERITY,
     CaseRecord,
@@ -14,7 +15,6 @@ from pytest_claims.models import (
     ClaimStatus,
     DeclaredStatus,
     IndexReport,
-    JsonValue,
     ModuleReport,
     ModuleSummary,
     OpenItem,
@@ -24,18 +24,18 @@ from pytest_claims.models import (
     StatusCounts,
     StepRecord,
     TagSummary,
+    coerce_json_value,
     worst_status,
 )
-from pytest_claims.render import compute_module_claim_anchors, extract_module_summary
 
 MAX_CASES_PER_CLAIM = 100
 
 
-@dataclass
+@dataclass(slots=True)
 class NodeExecution:
     """Aggregated per-node execution payload collected across setup, call, and teardown phases."""
 
-    meta: dict[str, Any] | None = None
+    meta: Mapping[str, object] | None = None
     statuses: list[ClaimStatus] = field(default_factory=list)
     steps: tuple[StepRecord, ...] = ()
     records: tuple[RecordEntry, ...] = ()
@@ -43,11 +43,27 @@ class NodeExecution:
     reason_severity: int = -1
 
 
+def canonical_params_key(case: CaseRecord) -> str:
+    """Return a deterministic JSON sort key derived solely from scrubbed params."""
+    return json.dumps(dict(case.params), sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def extract_module_summary(description: str, *, max_len: int = 140) -> str:
+    """Return a clean single-line summary from the first non-empty paragraph of a module description."""
+    if not description:
+        return ""
+    first_block = description.strip().split("\n\n", 1)[0]
+    collapsed = " ".join(line.strip() for line in first_block.splitlines() if line.strip())
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max_len - 3].rstrip() + "..."
+
+
 def case_sort_key(case: CaseRecord) -> tuple[str, str, str, str, str]:
     """Return a deterministic sort key for a single case record."""
     steps_key = json.dumps([s.to_dict() for s in case.steps], sort_keys=True, separators=(",", ":"), allow_nan=False)
     recs_key = json.dumps([r.to_dict() for r in case.records], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return (case.canonical_params_key(), case.status, case.reason or "", steps_key, recs_key)
+    return (canonical_params_key(case), case.status, case.reason or "", steps_key, recs_key)
 
 
 def _group_executions_by_owner(
@@ -59,28 +75,33 @@ def _group_executions_by_owner(
         if node_exec.meta is None:
             continue
         meta = node_exec.meta
-        source_dict = meta.get("source")
-        source_path = str(source_dict["path"]) if isinstance(source_dict, Mapping) else str(meta["slug"])
+        source_obj = meta.get("source")
+        source_path = str(source_obj["path"]) if isinstance(source_obj, Mapping) else str(meta["slug"])
         owner_key = (source_path, str(meta["qualname"]))
         claim_id = str(meta["claim_id"])
         if claim_id in id_owners and id_owners[claim_id] != owner_key:
-            msg = f"Duplicate claim ID {claim_id!r} shared by {id_owners[claim_id]} and {owner_key}"
-            raise ValueError(msg)
+            raise ValueError(f"Duplicate claim ID {claim_id!r} shared by {id_owners[claim_id]} and {owner_key}")
         id_owners[claim_id] = owner_key
         grouped_claims.setdefault(owner_key, []).append(node_exec)
     return grouped_claims
+
+
+def _extract_case_params(meta: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
+    raw_params = meta.get("params")
+    if not isinstance(raw_params, list):
+        return ()
+    return tuple((str(pair[0]), pair[1]) for pair in raw_params if isinstance(pair, (list, tuple)) and len(pair) == 2)
 
 
 def _build_claim_record(
     owner_key: tuple[str, str],
     owner_execs: list[NodeExecution],
 ) -> tuple[str, str, str, ClaimRecord] | None:
-    paired: list[tuple[CaseRecord, dict[str, Any]]] = []
+    paired: list[tuple[CaseRecord, Mapping[str, object]]] = []
     for ex in owner_execs:
         if ex.meta is None:
             continue
-        raw_params = ex.meta.get("params", [])
-        params = tuple((str(pair[0]), cast(JsonValue, pair[1])) for pair in raw_params)
+        params = tuple((k, coerce_json_value(v)) for k, v in _extract_case_params(ex.meta))
         case = CaseRecord(
             params=params,
             status=worst_status(ex.statuses or ["implemented"]),
@@ -98,18 +119,17 @@ def _build_claim_record(
         str(meta["claim_id"]),
         str(meta["title"]),
         str(meta["summary"]),
-        cast(str | None, meta.get("section")),
+        str(meta["section"]) if meta.get("section") is not None else None,
     )
     for _, other_meta in paired[1:]:
         other_sig = (
             str(other_meta["claim_id"]),
             str(other_meta["title"]),
             str(other_meta["summary"]),
-            cast(str | None, other_meta.get("section")),
+            str(other_meta["section"]) if other_meta.get("section") is not None else None,
         )
         if other_sig != expected_sig:
-            msg = f"Conflicting per-case claim metadata for {owner_key}"
-            raise ValueError(msg)
+            raise ValueError(f"Conflicting per-case claim metadata for {owner_key}")
 
     claim_status = worst_status(case.status for case in all_cases)
     omitted_cases = max(0, len(all_cases) - MAX_CASES_PER_CLAIM)
@@ -121,15 +141,23 @@ def _build_claim_record(
     else:
         bounded_cases = tuple(all_cases)
 
-    all_tags = tuple(sorted({str(tag) for _, ex_meta in paired for tag in ex_meta.get("tags", [])}))
-    source = SourceLocation.from_dict(cast(Mapping[str, Any] | None, meta.get("source")))
-    declared = cast(DeclaredStatus, meta.get("base_declared_status", meta["declared_status"]))
+    tag_set: set[str] = set()
+    for _, ex_meta in paired:
+        raw_tags = ex_meta.get("tags")
+        if isinstance(raw_tags, list):
+            tag_set.update(str(tag) for tag in raw_tags)
+    all_tags = tuple(sorted(tag_set))
+    raw_source = meta.get("source")
+    source = SourceLocation.from_dict(raw_source if isinstance(raw_source, Mapping) else None)
+    raw_declared = str(meta.get("base_declared_status", meta["declared_status"]))
+    declared = cast(DeclaredStatus, raw_declared)
+    section_val = str(meta["section"]) if meta.get("section") is not None else None
     claim_record = ClaimRecord(
         id=str(meta["claim_id"]),
         id_explicit=bool(meta.get("id_explicit")),
         title=str(meta["title"]),
         summary=str(meta["summary"]),
-        section=cast(str | None, meta.get("section")),
+        section=section_val,
         section_description=str(meta.get("section_description", "")),
         declared_status=declared,
         status=claim_status,

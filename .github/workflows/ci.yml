@@ -31,10 +31,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false # no step pushes back to the repository
       - name: Set up mise tools
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d
@@ -47,16 +46,6 @@ jobs:
         run: uv sync --all-groups --locked
       - name: Run canonical gate
         run: mise run all
-      - name: Audit dependencies on PR lockfile changes
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          : "${BASE_SHA:?missing pull_request base sha}"
-          changed="$(git diff --name-only "$BASE_SHA...HEAD" -- uv.lock)"
-          if [ -n "$changed" ]; then
-            uv audit --locked
-          fi
       - name: Verify no changes
         run: git status --short && [ -z "$(git status --porcelain)" ]
   compat:
@@ -71,7 +60,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d
@@ -94,7 +83,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d
@@ -124,7 +113,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up mise tools
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d

@@ -41,7 +41,7 @@ Status: [implemented]
 
 Steps:
 
-- [x] Run failing claim with runtime PEM and past-cap secrets and verify zero leakage
+- [x] Run failing claim with runtime PEM, long JWT, and past-cap secrets and verify zero leakage
 
 Records:
 

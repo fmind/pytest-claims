@@ -36,13 +36,16 @@ def assert_dprint_clean(project_dir: Path) -> None:
     if not shutil.which("dprint"):
         return
     shutil.copy(Path(__file__).resolve().parents[1] / "dprint.jsonc", project_dir / "dprint.jsonc")
-    dprint_env = {**os.environ, "DPRINT_CACHE_DIR": str(Path.home() / ".cache" / "dprint")}
+    dprint_env = os.environ.copy()
+    dprint_env.setdefault("DPRINT_CACHE_DIR", str(Path.home() / ".cache" / "dprint"))
     proc = subprocess.run(
         ["dprint", "check", "claims"],
         cwd=project_dir,
         env=dprint_env,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        timeout=30,
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr

@@ -1,6 +1,6 @@
 # Claims Context
 
-Hand-written global context for `pytest-claims` (untouched by `--claims` pruning; the `context` slug is reserved alongside `index` and `readme`). Per-claim contracts live in [claims/README.md](README.md) and each module file.
+Hand-written global context for `pytest-claims`, untouched by `--claims` pruning because the `context` slug is reserved alongside `index` and `readme`. Per-claim contracts live in [claims/README.md](README.md) and each module file.
 
 ## Boundaries & Data Flow
 

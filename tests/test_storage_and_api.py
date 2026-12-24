@@ -1,0 +1,532 @@
+"""Unit and contract tests for `pytest_claims.storage` confinement/validation and `pytest_claims.api` bounds."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pytest_claims.api import (
+    MAX_RECORDS_PER_CASE,
+    MAX_STEP_DEPTH,
+    MAX_STEPS_PER_CASE,
+    bind_collector,
+    claim,
+    record,
+    reset_collector,
+    step,
+)
+from pytest_claims.models import SCHEMA_VERSION
+from pytest_claims.sanitize import TRUNCATION_MARKER, PathScrubber
+from pytest_claims.storage import (
+    INDEX_JSON_REL,
+    INDEX_MD_REL,
+    MAX_INDEX_JSON_BYTES,
+    SchemaVersionMismatchError,
+    check_claims_dir,
+    confine_subdir,
+    format_check_diff,
+    has_context_file,
+    read_owned_files,
+    write_claims_dir,
+)
+from pytest_claims.worker import CallCollector
+
+
+def _valid_index_json(modules: list[dict[str, object]], formats: list[str] | None = None) -> str:
+    payload: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "modules": modules,
+    }
+    if formats is not None:
+        payload["formats"] = formats
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def test_has_context_file_rejects_missing_nondir_and_symlinks(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    assert has_context_file(missing) is False
+
+    reg_file = tmp_path / "as_file"
+    reg_file.write_text("not a dir", encoding="utf-8")
+    assert has_context_file(reg_file) is False
+
+    real_dir = tmp_path / "real_claims"
+    real_dir.mkdir()
+    assert has_context_file(real_dir) is False
+
+    sym_dir = tmp_path / "sym_claims"
+    sym_dir.symlink_to(real_dir)
+    assert has_context_file(sym_dir) is False
+
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Secret\n", encoding="utf-8")
+    (real_dir / "CONTEXT.md").symlink_to(outside)
+    assert has_context_file(real_dir) is False
+
+    (real_dir / "CONTEXT.md").unlink()
+    (real_dir / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+    assert has_context_file(real_dir) is True
+
+
+def test_confine_subdir_rejects_empty_nul_escape_nondir_and_symlinks(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    blocker = root / "blocker"
+    blocker.write_text("file", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "link").symlink_to(outside)
+
+    for bad in ("", "   ", "a\x00b", ".", "../outside", str(outside), "blocker/sub", "link/sub"):
+        with pytest.raises(ValueError, match="--claims-dir"):
+            confine_subdir(root, bad, option_name="--claims-dir")
+
+    resolved_inside = confine_subdir(root, root / "nested" / "claims", option_name="--claims-dir")
+    assert resolved_inside == (root / "nested" / "claims").resolve()
+
+
+def test_read_owned_files_rejects_corrupt_oversized_and_tampered_index(tmp_path: Path) -> None:
+    claims_dir = tmp_path / "claims"
+    json_dir = claims_dir / "json"
+    json_dir.mkdir(parents=True)
+    index_path = claims_dir / INDEX_JSON_REL
+
+    # Corrupt UTF-8 and JSON.
+    index_path.write_bytes(b"\xff\xfe")
+    with pytest.raises(RuntimeError, match="Corrupt"):
+        read_owned_files(claims_dir)
+
+    index_path.write_text("{bad json", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Corrupt"):
+        read_owned_files(claims_dir)
+
+    # Oversized index fails closed.
+    index_path.write_bytes(b" " * (MAX_INDEX_JSON_BYTES + 1))
+    with pytest.raises(RuntimeError, match="oversized"):
+        read_owned_files(claims_dir)
+
+    # Missing/non-int/boolean schema_version, unsupported schema_version, non-list modules.
+    for bad_ver in ("1", True):
+        index_path.write_text(json.dumps({"schema_version": bad_ver, "modules": []}), encoding="utf-8")
+        with pytest.raises(RuntimeError, match="schema_version"):
+            read_owned_files(claims_dir)
+
+    index_path.write_text(json.dumps({"schema_version": SCHEMA_VERSION + 99, "modules": []}), encoding="utf-8")
+    with pytest.raises(SchemaVersionMismatchError, match="Unsupported schema_version"):
+        read_owned_files(claims_dir)
+
+    index_path.write_text(json.dumps({"schema_version": SCHEMA_VERSION, "modules": "bad"}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Missing modules list"):
+        read_owned_files(claims_dir)
+
+    # Invalid formats list and entries.
+    for bad_formats in ([], "markdown", ["xml"]):
+        index_path.write_text(
+            json.dumps({"schema_version": SCHEMA_VERSION, "modules": [], "formats": bad_formats}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="format"):
+            read_owned_files(claims_dir)
+
+    # Invalid module entries, reserved slugs, trailing newline, and tampered file paths.
+    bad_modules_cases: list[list[object]] = [
+        ["not-a-dict"],
+        [{"slug": "context"}],
+        [{"slug": "Bad_Slug"}],
+        [{"slug": "bad\n"}],
+        [{"slug": "auth", "markdown": "../evil.md"}],
+        [{"slug": "auth", "json": "json/other.json"}],
+    ]
+    for bad_modules in bad_modules_cases:
+        index_path.write_text(
+            json.dumps({"schema_version": SCHEMA_VERSION, "modules": bad_modules}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match=r"claims/json/index\.json"):
+            read_owned_files(claims_dir)
+
+    # Symlinked json/index.json must fail closed via O_NOFOLLOW.
+    real_index = tmp_path / "real_index.json"
+    real_index.write_text(json.dumps({"schema_version": SCHEMA_VERSION, "modules": []}), encoding="utf-8")
+    index_path.unlink()
+    index_path.symlink_to(real_index)
+    with pytest.raises(RuntimeError, match="symlinked"):
+        read_owned_files(claims_dir)
+
+    # Symlinked json/ subdir is refused.
+    index_path.unlink()
+    json_dir.rmdir()
+    outside = tmp_path / "outside_json"
+    outside.mkdir()
+    json_dir.symlink_to(outside)
+    with pytest.raises(RuntimeError, match="symlink or non-directory"):
+        read_owned_files(claims_dir)
+
+
+def test_write_and_check_claims_dir_lifecycle_pruning_diffs_and_guards(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    claims_dir = root / "claims"
+
+    initial_files = {
+        INDEX_JSON_REL: _valid_index_json([{"slug": "alpha", "markdown": "alpha.md", "json": "json/alpha.json"}]),
+        INDEX_MD_REL: "# Claims\n",
+        "alpha.md": "# Alpha\n",
+        "json/alpha.json": '{"slug": "alpha"}\n',
+    }
+
+    # Checking a non-existent dir reports every expected file as missing.
+    missing_diffs, diff_text = check_claims_dir(claims_dir, root, initial_files)
+    assert missing_diffs == [f"missing: {name}" for name in sorted(initial_files)]
+    assert diff_text == ""
+
+    # Write initial files and confirm check passes cleanly.
+    write_claims_dir(claims_dir, root, initial_files)
+    assert check_claims_dir(claims_dir, root, initial_files) == ([], "")
+
+    beta_files = {
+        INDEX_JSON_REL: _valid_index_json([{"slug": "beta", "markdown": "beta.md", "json": "json/beta.json"}]),
+        INDEX_MD_REL: "# Claims\n",
+        "beta.md": "# Beta\n",
+        "json/beta.json": '{"slug": "beta"}\n',
+    }
+    # Unencodable UTF-8 surrogate must fail BEFORE pruning `alpha.md` or overwriting `json/index.json`.
+    bad_files = {
+        **beta_files,
+        "beta.md": f"# Bad {b'\xff'.decode('utf-8', errors='surrogateescape')}\n",
+    }
+    with pytest.raises(UnicodeEncodeError):
+        write_claims_dir(claims_dir, root, bad_files)
+    assert (claims_dir / "alpha.md").exists()
+    assert not (claims_dir / "beta.md").exists()
+
+    # Pre-existing unowned file with different content blocks overwrite, while identical content succeeds.
+    hand_written = claims_dir / "NOTES.md"
+    hand_written.write_text("# Hand written notes\n", encoding="utf-8")
+    unowned_target = claims_dir / "beta.md"
+    unowned_target.write_text("# Hand-written\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="pre-existing unowned file"):
+        write_claims_dir(claims_dir, root, beta_files)
+
+    unowned_target.write_text("# Beta\n", encoding="utf-8")
+    write_claims_dir(claims_dir, root, beta_files)
+    assert not (claims_dir / "alpha.md").exists()
+    assert not (claims_dir / "json" / "alpha.json").exists()
+    assert hand_written.read_text(encoding="utf-8") == "# Hand written notes\n"
+
+    # CRLF line endings must be detected as byte drift.
+    (claims_dir / "beta.md").write_bytes(b"# Beta\r\n")
+    crlf_diffs, _ = check_claims_dir(claims_dir, root, beta_files)
+    assert "outdated: beta.md" in crlf_diffs
+
+    # Non-UTF-8 drift on disk and schema_version mismatch both surface as outdated without crashing.
+    (claims_dir / "beta.md").write_bytes(b"\xff\xfe")
+    diffs, _ = check_claims_dir(claims_dir, root, beta_files)
+    assert "outdated: beta.md" in diffs
+
+    (claims_dir / INDEX_JSON_REL).write_text(
+        json.dumps({"schema_version": SCHEMA_VERSION + 1, "modules": []}),
+        encoding="utf-8",
+    )
+    assert check_claims_dir(claims_dir, root, beta_files) == ([f"outdated: {INDEX_JSON_REL}"], "")
+
+    # Truncated diff formatting respects max_lines.
+    big_diff = format_check_diff(
+        [("beta.md", "\n".join(f"old-{i}" for i in range(20)), "\n".join(f"new-{i}" for i in range(20)))],
+        max_lines=5,
+    )
+    assert big_diff.endswith("... (diff truncated; rerun with --claims to update)")
+
+    # Existing regular file at claims_dir path is refused.
+    file_claims = root / "claims_as_file"
+    file_claims.write_text("not a dir", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="regular directory"):
+        write_claims_dir(file_claims, root, beta_files)
+    with pytest.raises(RuntimeError, match="regular directory"):
+        check_claims_dir(file_claims, root, beta_files)
+    with pytest.raises(ValueError, match="non-directory"):
+        write_claims_dir(file_claims / "sub", root, beta_files)
+
+    # Symlink parent is rejected.
+    real_dir = root / "real_dir"
+    real_dir.mkdir()
+    link_dir = root / "link_dir"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        write_claims_dir(link_dir / "sub", root, beta_files)
+
+
+def test_storage_prune_order_and_symlink_symmetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    claims_dir = root / "claims"
+    initial_files = {
+        INDEX_JSON_REL: _valid_index_json(
+            [{"slug": "zeta", "markdown": "zeta.md", "json": "json/zeta.json"}],
+            formats=["json", "markdown"],
+        ),
+        INDEX_MD_REL: "# Claims\n",
+        "zeta.md": "# Zeta\n",
+        "json/zeta.json": '{"slug": "zeta"}\n',
+    }
+    write_claims_dir(claims_dir, root, initial_files)
+
+    # Switching off JSON must unlink stale module files BEFORE json/index.json even when sorting after index.json.
+    import os
+
+    unlinked: list[str] = []
+    orig_path_unlink = Path.unlink
+    orig_os_unlink = os.unlink
+    claims_st = claims_dir.lstat()
+    json_st = (claims_dir / "json").lstat()
+
+    def _record_path_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.is_relative_to(claims_dir):
+            unlinked.append(self.relative_to(claims_dir).as_posix())
+        orig_path_unlink(self, missing_ok=missing_ok)
+
+    def _record_os_unlink(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes], *, dir_fd: int | None = None
+    ) -> None:
+        if dir_fd is not None:
+            dfd_st = os.fstat(dir_fd)
+            leaf = os.fsdecode(path)
+            if os.path.samestat(dfd_st, json_st):
+                unlinked.append(f"json/{leaf}")
+            elif os.path.samestat(dfd_st, claims_st):
+                unlinked.append(leaf)
+        else:
+            p = Path(os.fsdecode(path))
+            if p.is_relative_to(claims_dir):
+                unlinked.append(p.relative_to(claims_dir).as_posix())
+        orig_os_unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(Path, "unlink", _record_path_unlink)
+    monkeypatch.setattr(os, "unlink", _record_os_unlink)
+    md_only_files = {INDEX_MD_REL: "# Claims\n", "zeta.md": "# Zeta\n"}
+    write_claims_dir(claims_dir, root, md_only_files)
+    monkeypatch.undo()
+    assert unlinked[-1] == INDEX_JSON_REL
+    assert "json/zeta.json" in unlinked[:-1]
+
+    # Replacing a stale owned file with a symlink to CONTEXT.md is skipped symmetrically by check and write.
+    write_claims_dir(claims_dir, root, initial_files)
+    ctx = claims_dir / "CONTEXT.md"
+    ctx.write_text("# Context\n", encoding="utf-8")
+    (claims_dir / "zeta.md").unlink()
+    (claims_dir / "zeta.md").symlink_to(ctx)
+    next_files = {
+        INDEX_JSON_REL: _valid_index_json(
+            [{"slug": "beta", "markdown": "beta.md", "json": "json/beta.json"}],
+            formats=["json", "markdown"],
+        ),
+        INDEX_MD_REL: "# Claims\n",
+        "beta.md": "# Beta\n",
+        "json/beta.json": '{"slug": "beta"}\n',
+    }
+    stale_diffs, _ = check_claims_dir(claims_dir, root, next_files)
+    assert "stale: zeta.md" not in stale_diffs
+    write_claims_dir(claims_dir, root, next_files)
+    assert (claims_dir / "zeta.md").is_symlink()
+    assert ctx.read_text(encoding="utf-8") == "# Context\n"
+
+    # Leaf symlink pointing outside repo raises RuntimeError matching "symlink", not escaping ValueError.
+    outside_target = tmp_path / "outside.md"
+    outside_target.write_text("# Outside\n", encoding="utf-8")
+    fresh_claims = root / "fresh_claims"
+    fresh_claims.mkdir()
+    (fresh_claims / "alpha.md").symlink_to(outside_target)
+    with pytest.raises(RuntimeError, match="symlink"):
+        write_claims_dir(
+            fresh_claims,
+            root,
+            {
+                INDEX_JSON_REL: _valid_index_json(
+                    [{"slug": "alpha", "markdown": "alpha.md", "json": "json/alpha.json"}]
+                ),
+                INDEX_MD_REL: "# Claims\n",
+                "alpha.md": "# Alpha\n",
+                "json/alpha.json": '{"slug": "alpha"}\n',
+            },
+        )
+
+
+def test_write_claims_dir_preserves_umask_mode_without_calling_os_umask(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import stat
+
+    if os.name == "nt":
+        pytest.skip("POSIX file mode test")
+
+    def _forbid_umask(_mask: int) -> int:
+        raise AssertionError("write_claims_dir must not mutate process-global os.umask")
+
+    monkeypatch.setattr(os, "umask", _forbid_umask)
+    probe = tmp_path / "mode_probe"
+    fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        expected_mode = stat.S_IMODE(os.fstat(fd).st_mode)
+    finally:
+        os.close(fd)
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    claims_dir = root / "claims"
+    write_claims_dir(
+        claims_dir,
+        root,
+        {
+            INDEX_JSON_REL: _valid_index_json([{"slug": "mode", "markdown": "mode.md", "json": "json/mode.json"}]),
+            INDEX_MD_REL: "# Claims\n",
+            "mode.md": "# Mode\n",
+            "json/mode.json": '{"slug": "mode"}\n',
+        },
+    )
+    for rel in (INDEX_JSON_REL, INDEX_MD_REL, "mode.md", "json/mode.json"):
+        assert stat.S_IMODE((claims_dir / rel).lstat().st_mode) == expected_mode
+
+
+def test_api_claim_validation_and_collector_step_record_caps(tmp_path: Path) -> None:
+    def _dummy() -> None:
+        return None
+
+    claim_any: Any = claim
+    with pytest.raises(ValueError, match="cannot combine"):
+        claim_any(_dummy, id="BAD-1")
+    with pytest.raises(ValueError, match="Invalid claim status"):
+        claim_any("Title", status="invalid")
+    with pytest.raises(ValueError, match="Invalid claim id"):
+        claim("Title", id="bad id with spaces")
+
+    # No-op outside active collector.
+    record("ignored", key="ignored")
+    with step("ignored"):
+        pass
+
+    scrubber = PathScrubber(rootpath=tmp_path)
+    collector = CallCollector(scrubber)
+    tokens = bind_collector(collector)
+    try:
+        # Blank text and blank keys are dropped cleanly; structured positional values serialize cleanly.
+        record("   ", {"k": "v"})
+        collector.add_record_kw("   ", "val")
+
+        # Keyword record cap truncates cleanly at MAX_RECORDS_PER_CASE.
+        for idx in range(MAX_RECORDS_PER_CASE + 3):
+            record(**{f"k{idx}": idx})
+
+        # Step with blank title + nested child renders "(unnamed step)"; empty blank step is dropped.
+        with step("   "):
+            pass
+        with step("   "), step("Inner"):
+            pass
+
+        # Step depth cap prevents runaway recursion and marks skipped/failed steps.
+        def _nest(depth: int) -> None:
+            if depth == 0:
+                return
+            with step(f"d-{depth}"):
+                _nest(depth - 1)
+
+        _nest(MAX_STEP_DEPTH + 2)
+
+        with pytest.raises(pytest.skip.Exception), step("will-skip"):
+            pytest.skip("skip inside step")
+        with pytest.raises(RuntimeError, match="boom"), step("will-fail"):
+            raise RuntimeError("boom")
+
+        # Step count cap appends TRUNCATION_MARKER.
+        for idx in range(MAX_STEPS_PER_CASE + 2):
+            with step(f"s-{idx}"):
+                pass
+    finally:
+        reset_collector(tokens)
+
+    frozen_records = collector.freeze_records()
+    assert len(frozen_records) == MAX_RECORDS_PER_CASE + 1
+    assert frozen_records[0].text == '{"k": "v"}'
+    assert frozen_records[-1].text == TRUNCATION_MARKER
+    assert all(r.key != "" for r in frozen_records)
+
+    frozen_steps = collector.freeze_steps()
+    assert frozen_steps[0].title == "(unnamed step)"
+    assert frozen_steps[0].children[0].title == "Inner"
+    statuses = {s.title: s.status for s in frozen_steps}
+    assert statuses["will-skip"] == "skipped"
+    assert statuses["will-fail"] == "failed"
+    assert frozen_steps[-1].title == TRUNCATION_MARKER
+
+    depth_root = next(s for s in frozen_steps if s.title == f"d-{MAX_STEP_DEPTH + 2}")
+    depth = 1
+    node = depth_root
+    while node.children:
+        node = node.children[0]
+        depth += 1
+    assert depth == MAX_STEP_DEPTH
+    assert node.title == "d-3"
+    assert node.children == ()
+
+
+def test_storage_dir_fd_pinning_resists_subdir_symlink_swap(tmp_path: Path) -> None:
+    from pytest_claims import storage
+
+    if not storage._SUPPORTS_DIR_FD:
+        pytest.skip("POSIX dir_fd not supported on this platform")
+
+    claims_dir = tmp_path / "claims"
+    claims_dir.mkdir()
+    json_dir = claims_dir / "json"
+    json_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_index = outside / "index.json"
+    outside_index.write_text('{"keep": true}\n', encoding="utf-8")
+
+    moved_json = tmp_path / "moved_json"
+    claims_h = storage._open_pinned_dir(claims_dir)
+    assert claims_h is not None
+    with claims_h:
+        json_h = claims_h.open_subdir("json", create=False)
+        assert json_h is not None
+        with json_h:
+            json_dir.rename(moved_json)
+            json_dir.symlink_to(outside, target_is_directory=True)
+            json_h.atomic_write_bytes("index.json", b'{"pinned": true}\n', mode=0o644)
+            json_h.atomic_write_bytes("drop.json", b"{}\n", mode=0o644)
+            json_h.unlink_regular("drop.json")
+
+    assert outside_index.read_text(encoding="utf-8") == '{"keep": true}\n'
+    assert not (outside / "drop.json").exists()
+    assert (moved_json / "index.json").read_text(encoding="utf-8") == '{"pinned": true}\n'
+    assert not (moved_json / "drop.json").exists()
+
+
+def test_storage_path_fallback_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pytest_claims import storage
+
+    monkeypatch.setattr(storage, "_SUPPORTS_DIR_FD", False)
+    root = tmp_path / "repo"
+    root.mkdir()
+    claims_dir = root / "claims"
+    initial_files = {
+        INDEX_JSON_REL: _valid_index_json(
+            [{"slug": "zeta", "markdown": "zeta.md", "json": "json/zeta.json"}],
+            formats=["json", "markdown"],
+        ),
+        INDEX_MD_REL: "# Claims\n",
+        "zeta.md": "# Zeta\n",
+        "json/zeta.json": '{"slug": "zeta"}\n',
+    }
+    write_claims_dir(claims_dir, root, initial_files)
+    assert check_claims_dir(claims_dir, root, initial_files) == ([], "")
+
+    md_only_files = {INDEX_MD_REL: "# Claims\n", "zeta.md": "# Zeta\n"}
+    write_claims_dir(claims_dir, root, md_only_files, has_json=False)
+    assert not (claims_dir / "json").exists()
+    assert (claims_dir / "zeta.md").read_text(encoding="utf-8") == "# Zeta\n"

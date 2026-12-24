@@ -655,3 +655,69 @@ def test_bad_path() -> None:
     res = pytester.runpytest("tests/claims", "--claims")
     assert res.ret == pytest.ExitCode.USAGE_ERROR
     assert "unsafe control or formatting characters" in res.stderr.str()
+
+
+def test_mid_truncated_jwt_and_pem_secrets_scrubbed_from_assertions(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_long_saferepr.py",
+        '''"""Long Saferepr Secrets"""
+
+from pytest_claims import claim, masked, record
+
+JWT = "eyJhbGciOiJSUzI1NiJ9." + ("A" * 130) + "." + ("B" * 130)
+_PEM_HDR = f"{'-' * 5}BEGIN PRIVATE KEY{'-' * 5}"
+_PEM_FTR = f"{'-' * 5}END PRIVATE KEY{'-' * 5}"
+PEM = _PEM_HDR + "\\n" + ("MIIE-synthetic-pem-" * 20) + "\\n" + _PEM_FTR
+
+
+@claim(id="SEC-JWT-SAFE")
+def test_long_jwt_assertion_scrubbed() -> None:
+    """Long JWT truncated by pytest saferepr never leaks prefix or suffix."""
+    record(token=masked(JWT))
+    assert JWT == "expected"
+
+
+@claim(id="SEC-PEM-SAFE")
+def test_long_pem_assertion_scrubbed() -> None:
+    """Long multiline PEM truncated by pytest saferepr never leaks content."""
+    record(private_key=masked(PEM))
+    assert PEM == "expected"
+''',
+    )
+    junit = pytester.path / "long-safe.xml"
+    res = pytester.runpytest("tests/claims", "--claims", f"--junitxml={junit}")
+    assert res.ret == pytest.ExitCode.TESTS_FAILED
+    md = (pytester.path / "claims" / "long-saferepr.md").read_text(encoding="utf-8")
+    js = (pytester.path / "claims" / "json" / "long-saferepr.json").read_text(encoding="utf-8")
+    props = "\n".join(re.findall(r'name="pytest_claims" value="([^"]*)"', junit.read_text(encoding="utf-8")))
+    for forbidden in ("eyJhbGciOiJSUzI1NiJ9", "AAAAAAAAAA", "BBBBBBBBBB", "MIIE-synthetic-pem"):
+        assert forbidden not in md
+        assert forbidden not in js
+        assert forbidden not in props
+
+
+def test_testpaths_subdirectory_invocation_is_not_partial(pytester: pytest.Pytester) -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from pytest_claims.reporter import _is_target_covering_claims_root
+
+    claims_root = (pytester.path / "tests" / "claims").resolve()
+    subdir = pytester.path / "sub"
+    subdir.mkdir()
+    fake_config = SimpleNamespace(
+        args=["tests"],
+        args_source=pytest.Config.ArgsSource.TESTPATHS,
+        rootpath=pytester.path,
+        invocation_params=SimpleNamespace(dir=subdir),
+    )
+    assert _is_target_covering_claims_root(cast(Any, fake_config), claims_root) is True
+
+    args_config = SimpleNamespace(
+        args=["tests"],
+        args_source=pytest.Config.ArgsSource.ARGS,
+        rootpath=pytester.path,
+        invocation_params=SimpleNamespace(dir=subdir),
+    )
+    assert _is_target_covering_claims_root(cast(Any, args_config), claims_root) is False

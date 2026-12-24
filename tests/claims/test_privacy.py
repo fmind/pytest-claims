@@ -76,7 +76,8 @@ def test_transient_secret_scrubbing_across_errors_params_and_caps(
                 '"""Transient Scrubbing"""\n\n'
                 "import pytest\n"
                 "from pytest_claims import claim, masked, record, step\n\n"
-                'PEM = "-----BEGIN PRIVATE KEY-----\\nMIIE-synthetic-key-4444\\n-----END PRIVATE KEY-----"\n\n'
+                'PEM = "-----BEGIN PRIVATE KEY-----\\nMIIE-synthetic-key-4444\\n-----END PRIVATE KEY-----"\n'
+                'LONG_JWT = "eyJhbGciOiJSUzI1NiJ9." + ("A" * 130) + "." + ("B" * 130)\n\n'
                 '@claim(id="TR-01")\n'
                 '@pytest.mark.parametrize("header", ["Bearer synth-rt-tok-5555"])\n'
                 "def test_transient_redaction(header: str) -> None:\n"
@@ -86,18 +87,29 @@ def test_transient_secret_scrubbing_across_errors_params_and_caps(
                 '        record(**{f"hdr_{tok}": "ok"})\n'
                 "        for i in range(52):\n"
                 '            record(f"entry-{i}")\n'
-                "        record(token=tok, private_key=masked(PEM))\n"
-                "    assert PEM == header\n"
+                "        record(token=tok, private_key=masked(PEM), jwt=masked(LONG_JWT))\n"
+                "    assert PEM == header\n\n"
+                '@claim(id="TR-02")\n'
+                "def test_long_jwt_saferepr_redaction() -> None:\n"
+                '    """Scrubs long JWTs truncated by pytest saferepr in assertion errors."""\n'
+                "    record(jwt=masked(LONG_JWT))\n"
+                '    assert LONG_JWT == "expected"\n'
             ),
         },
     )
 
-    with step("Run failing claim with runtime PEM and past-cap secrets and verify zero leakage"):
+    with step("Run failing claim with runtime PEM, long JWT, and past-cap secrets and verify zero leakage"):
         proc = run_pytest(project, "tests/claims", "--claims")
         assert proc.returncode != 0
         md_text = (project / "claims" / "transient.md").read_text(encoding="utf-8")
         json_text = (project / "claims" / "json" / "transient.json").read_text(encoding="utf-8")
-        for forbidden in ("MIIE-synthetic-key-4444", "synth-rt-tok-5555"):
+        for forbidden in (
+            "MIIE-synthetic-key-4444",
+            "synth-rt-tok-5555",
+            "eyJhbGciOiJSUzI1NiJ9",
+            "AAAAAAAAAA",
+            "BBBBBBBBBB",
+        ):
             assert forbidden not in md_text
             assert forbidden not in json_text
         data = json.loads(json_text)

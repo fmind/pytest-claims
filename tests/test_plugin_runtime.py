@@ -307,25 +307,27 @@ def test_group_beta() -> None:
 
 
 def test_xdist_testnodedown_uses_max_for_deselected_and_collection_skipped(tmp_path: Path) -> None:
-    from pytest_claims.plugin import ClaimsReporter
+    from pytest_claims.reporter import ClaimsReporter, ReporterConfig
 
     config = SimpleNamespace(rootpath=tmp_path, getini=lambda _name: False)
     reporter = ClaimsReporter(
         cast(Any, config),
-        check_only=False,
-        preview_only=False,
-        draft=False,
-        claims_root=tmp_path / "tests" / "claims",
-        claims_dir=tmp_path / "claims",
-        formats=("json", "markdown"),
+        ReporterConfig(
+            check_only=False,
+            preview_only=False,
+            draft=False,
+            claims_root=tmp_path / "tests" / "claims",
+            claims_dir=tmp_path / "claims",
+            formats=("json", "markdown"),
+        ),
     )
-    for _ in range(3):
+    for initial, deselected, skipped in ((3, 2, 1), (1, 0, 0), (2, 1, 0)):
         node = SimpleNamespace(
             workeroutput={
                 "pytest_claims_collected": ["tests/claims/test_a.py::test_one"],
-                "pytest_claims_initial_count": 3,
-                "pytest_claims_deselected": 2,
-                "pytest_claims_collection_skipped": 1,
+                "pytest_claims_initial_count": initial,
+                "pytest_claims_deselected": deselected,
+                "pytest_claims_collection_skipped": skipped,
             }
         )
         reporter.pytest_testnodedown(node, error=None)
@@ -374,6 +376,13 @@ def test_skipped_step() -> None:
 @pytest.mark.parametrize("mode", ["fast", "safe"])
 def test_step_and_record_caps(mode: str) -> None:
     """Enforces deterministic caps on steps, nesting depth, and records."""
+    def _nest(depth: int) -> None:
+        if depth == 0:
+            return
+        with step(f"Nest {depth}"):
+            _nest(depth - 1)
+
+    _nest(10)
     for i in range(105):
         with step(f"Step {i}"):
             pass
@@ -397,8 +406,15 @@ def test_step_and_record_caps(mode: str) -> None:
     assert "... \\[truncated\\]" in rich_md
     assert by_id["RICH-CAPS"]["cases"][0]["steps"][-1]["title"] == "... [truncated]"
     assert by_id["RICH-CAPS"]["cases"][0]["records"][-1]["text"] == "... [truncated]"
-    assert len(by_id["RICH-CAPS"]["cases"][0]["steps"]) == 101
+    # 1 nested root (holding 7 child steps within MAX_STEP_DEPTH=8) + 92 flat steps + 1 truncation marker = 94.
+    assert len(by_id["RICH-CAPS"]["cases"][0]["steps"]) == 94
     assert len(by_id["RICH-CAPS"]["cases"][0]["records"]) == 51
+    nest_node = by_id["RICH-CAPS"]["cases"][0]["steps"][0]
+    nest_depth = 1
+    while nest_node.get("children"):
+        nest_node = nest_node["children"][0]
+        nest_depth += 1
+    assert nest_depth == 8
 
     assert_dprint_clean(pytester.path)
 
@@ -517,3 +533,50 @@ def test_bad_tags() -> None:
         assert bad_proc.returncode != 0, f"{name} failed to reject invalid record() object"
         bad_tags_proc = subprocess.run([*base_cmd, str(bad_tags_sample)], capture_output=True, text=True, check=False)
         assert bad_tags_proc.returncode != 0, f"{name} failed to reject bare str tags"
+
+
+def test_transitive_tmp_path_wrapper_fixture_is_deterministic(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_wrap_tmp.py",
+        '''"""Transitive Tmp Path"""
+
+from pathlib import Path
+import pytest
+from pytest_claims import claim, record, step
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    return tmp_path
+
+
+@claim(id="WRAP-TMP")
+@pytest.mark.parametrize("variant", ["alpha", "beta"])
+def test_very_long_parametrized_claim_name_using_wrapper_fixture(workspace: Path, variant: str) -> None:
+    """Wrapper tmp_path fixtures scrub deterministically across seeds and xdist."""
+    out = workspace / "out.txt"
+    with step(f"Write {out}"):
+        record(variant=variant, path=out)
+    assert out.name == "out.txt"
+''',
+    )
+    seq_a = pytester.runpytest("tests/claims", "--claims", "--randomly-seed=11")
+    seq_a.assert_outcomes(passed=2)
+    snap_a = snapshot_tree(pytester.path / "claims")
+
+    seq_b = pytester.runpytest("tests/claims", "--claims", "--randomly-seed=22")
+    seq_b.assert_outcomes(passed=2)
+    snap_b = snapshot_tree(pytester.path / "claims")
+
+    par = pytester.runpytest("tests/claims", "--claims", "-n", "2", "--randomly-seed=33")
+    par.assert_outcomes(passed=2)
+    snap_par = snapshot_tree(pytester.path / "claims")
+
+    assert snap_a == snap_b
+    assert snap_a == snap_par
+    data = json.loads(snap_a["json/wrap-tmp.json"])
+    for case in data["claims"][0]["cases"]:
+        assert case["steps"][0]["title"] == "Write <tmp>/out.txt"
+        rec_map = {entry["key"]: entry["value"] for entry in case["records"] if "key" in entry}
+        assert rec_map["path"] == "<tmp>/out.txt"

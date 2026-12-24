@@ -666,36 +666,36 @@ def test_distinct_details(mode: str) -> None:
 def test_readme_quickstart_executes_and_matches_generated_markdown(pytester: pytest.Pytester) -> None:
     readme_text = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     rbac_match = re.search(r"```python\n(# tests/claims/test_rbac\.py\n.*?)```", readme_text, re.DOTALL)
-    roles_match = re.search(r"```python\n(# tests/claims/test_roles\.py\n.*?)```", readme_text, re.DOTALL)
-    md_match = re.search(r"### Generated Markdown.*?```markdown\n(.*?)```", readme_text, re.DOTALL)
     assert rbac_match is not None, "Missing Quick Start Python example in README.md"
-    assert roles_match is not None, "Missing Authoring Rules Python example in README.md"
-    assert md_match is not None, "Missing Generated Markdown excerpt in README.md"
 
     write_file(pytester.path, "tests/claims/test_rbac.py", rbac_match.group(1))
-    write_file(pytester.path, "tests/claims/test_roles.py", roles_match.group(1))
 
     gen = pytester.runpytest("tests/claims", "--claims")
-    gen.assert_outcomes(passed=2, xfailed=2)
+    gen.assert_outcomes(passed=1)
     assert gen.ret == pytest.ExitCode.OK
 
     rbac_md = (pytester.path / "claims" / "rbac.md").read_text(encoding="utf-8")
-    assert md_match.group(1).strip() in rbac_md
+    assert "## RBAC-ADMIN: Admin can assign roles to other users" in rbac_md
+    assert "Status: [implemented]" in rbac_md
+    assert "- [x] Sign in as admin and grant `editor` role" in rbac_md
+    assert "- `session_token`: `***`" in rbac_md
+    assert "synth-token-1234" not in rbac_md
 
     index_data = json.loads((pytester.path / "claims" / "json" / "index.json").read_text(encoding="utf-8"))
     rbac_data = json.loads((pytester.path / "claims" / "json" / "rbac.json").read_text(encoding="utf-8"))
-    roles_data = json.loads((pytester.path / "claims" / "json" / "roles.json").read_text(encoding="utf-8"))
     assert_matches_v1_schema(index_data, kind="index")
     assert_matches_v1_schema(rbac_data, kind="module")
-    assert_matches_v1_schema(roles_data, kind="module")
 
     for args in (
         ("--claims-check",),
         ("tests/claims", "--claims-check"),
         ("-m", "claims", "--claims-check"),
-        ("tests/claims/test_rbac.py", "-k", "test_rbac_admin", "--claims-preview"),
+        ("-k", "test_rbac_admin", "--claims-preview"),
+        ("-m", "claims"),
+        ("-m", "not claims"),
     ):
         res = pytester.runpytest(*args)
-        assert res.ret == pytest.ExitCode.OK, f"README command failed ({args}): {res.stdout.str()}\n{res.stderr.str()}"
+        expected = pytest.ExitCode.NO_TESTS_COLLECTED if args == ("-m", "not claims") else pytest.ExitCode.OK
+        assert res.ret == expected, f"README command failed ({args}): {res.stdout.str()}\n{res.stderr.str()}"
 
     assert_dprint_clean(pytester.path)

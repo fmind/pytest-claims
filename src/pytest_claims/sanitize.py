@@ -1,45 +1,45 @@
-"""Eager worker-side secret redaction, path scrubbing, Unicode stripping, and value normalization."""
+"""Eager worker-side secret redaction and value normalization."""
 
 from __future__ import annotations
 
 import enum
 import json
 import math
-import os
 import re
-import tempfile
-import textwrap
-import unicodedata
+from collections import UserString
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
 from pathlib import Path
-from typing import override
 
-from pytest_claims.models import JsonScalar, JsonValue
+from pytest_claims.api import MaskedValue
+from pytest_claims.models import RESERVED_SLUGS, VALID_ID_RE, VALID_SLUG_RE, JsonScalar, JsonValue
+from pytest_claims.text import (
+    CAMEL_BOUNDARY_RE,
+    MAX_RAW_CAPTURE_LEN,
+    MAX_STRING_LEN,
+    MAX_SUMMARY_LEN,
+    TRUNCATION_MARKER,
+    PathScrubber,
+    derive_claim_id,
+    derive_module_slug,
+    has_unsafe_unicode,
+    sanitize_docstring,
+    sanitize_heading_text,
+    split_pep257_docstring,
+    strip_html_comments,
+    strip_unsafe_unicode,
+    truncate_text,
+)
 
 REDACTED_PLACEHOLDER = "***"
-TRUNCATION_MARKER = "... [truncated]"
 
-MAX_STRING_LEN = 400
-MAX_RAW_CAPTURE_LEN = 4096
-MAX_SUMMARY_LEN = 4000
 MAX_RECORD_DEPTH = 6
 MAX_COLLECTION_ITEMS = 32
 MAX_SECRET_HARVEST_NODES = 256
 MIN_TRANSIENT_SECRET_LEN = 4
 MIN_TRUNCATED_SECRET_PREFIX_LEN = 16
-
-VALID_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
-VALID_SLUG_RE = re.compile(r"\A[a-z0-9-]+\Z")
-RESERVED_SLUGS: frozenset[str] = frozenset({"context", "index", "readme"})
-
-_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->|<!--.*", re.DOTALL)
-_PYTEST_TEMP_SUFFIX_RE = re.compile(
-    r"<tmp>(?:/|\\|\\\\)pytest-of-[^/\\\s\"'<>]+(?:(?:/|\\|\\\\)pytest-(?:current|\d+))?(?:(?:/|\\|\\\\)popen-gw\d+)?"
-)
+MIN_ELLIPSIS_PREFIX_LEN = 8
+MIN_ELLIPSIS_SUFFIX_LEN = 6
 
 _STRICT_SENSITIVE_WORDS: frozenset[str] = frozenset(
     {
@@ -96,22 +96,48 @@ _SENSITIVE_COMPOUNDS: tuple[str, ...] = (
     "clientsecret",
     "authtoken",
 )
+_BARE_PATH_PLACEHOLDERS: frozenset[str] = frozenset({".", "~", "~/", "<tmp>", "<tmp>/"})
+_NON_SEQUENCE_TYPES = (str, UserString, bytes, bytearray, memoryview)
 
-
-@dataclass(frozen=True)
-class MaskedValue:
-    """Explicitly redacted value wrapper for `record()` calls."""
-
-    raw: object
-
-    @override
-    def __repr__(self) -> str:
-        return "masked('***')"
+__all__ = [
+    "MAX_COLLECTION_ITEMS",
+    "MAX_RAW_CAPTURE_LEN",
+    "MAX_RECORD_DEPTH",
+    "MAX_SECRET_HARVEST_NODES",
+    "MAX_STRING_LEN",
+    "MAX_SUMMARY_LEN",
+    "MIN_TRANSIENT_SECRET_LEN",
+    "MIN_TRUNCATED_SECRET_PREFIX_LEN",
+    "REDACTED_PLACEHOLDER",
+    "RESERVED_SLUGS",
+    "TRUNCATION_MARKER",
+    "VALID_ID_RE",
+    "VALID_SLUG_RE",
+    "MaskedValue",
+    "PathScrubber",
+    "derive_claim_id",
+    "derive_module_slug",
+    "harvest_secrets",
+    "has_unsafe_unicode",
+    "is_sensitive_key",
+    "normalize_parametrize_value",
+    "normalize_record_value",
+    "sanitize_docstring",
+    "sanitize_heading_text",
+    "sanitize_single_line",
+    "scrub_json_value",
+    "scrub_secrets",
+    "should_mask_entry",
+    "split_pep257_docstring",
+    "strip_html_comments",
+    "strip_unsafe_unicode",
+    "truncate_text",
+]
 
 
 def _normalize_key_words(name: str) -> list[str]:
     cleaned = strip_unsafe_unicode(name, multiline=False)
-    expanded = _CAMEL_BOUNDARY_RE.sub(lambda m: f"{m.group(1) or m.group(3)}_{m.group(2) or m.group(4)}", cleaned)
+    expanded = CAMEL_BOUNDARY_RE.sub(lambda m: f"{m.group(1) or m.group(3)}_{m.group(2) or m.group(4)}", cleaned)
     raw_words = [part for part in re.split(r"[^A-Za-z0-9]+", expanded.lower()) if part]
     words: list[str] = []
     for raw in raw_words:
@@ -159,176 +185,92 @@ def should_mask_entry(name: str, value: object) -> bool:
     return not is_numeric_token_count
 
 
-def _safe_home() -> Path | None:
-    try:
-        return Path.home()
-    except RuntimeError:
-        return None
-
-
-def _collect_basetemp_ancestors(basetemp: Path, tmp_roots: set[Path], protected: set[Path]) -> list[Path]:
-    non_root_tmp = [r for r in tmp_roots if r != Path("/")]
-    forms: list[Path] = []
-    for base in (basetemp, basetemp.resolve()):
-        forms.append(base)
-        if any(base.is_relative_to(root) and base != root for root in non_root_tmp):
-            current = base.parent
-            while current not in tmp_roots and current not in protected and current != current.parent:
-                forms.append(current)
-                current = current.parent
-        elif base.name.startswith("popen-gw") and base.parent not in protected and base.parent != base:
-            forms.append(base.parent)
-    return forms
-
-
-def _path_string_variants(path: Path) -> list[str]:
-    variants: list[str] = []
-    for raw in (str(path), path.as_posix()):
-        cleaned = raw.rstrip("/\\")
-        if cleaned and cleaned not in variants:
-            variants.append(cleaned)
-        if "\\" in cleaned:
-            doubled = cleaned.replace("\\", "\\\\")
-            if doubled not in variants:
-                variants.append(doubled)
-    return variants
-
-
-def _collect_cwd_forms(root_resolved: Path, cwd: Path | None) -> list[Path]:
-    base_cwd = cwd or Path.cwd()
-    resolved_cwd = base_cwd.resolve()
-    if resolved_cwd != root_resolved:
-        return []
-    cwd_forms = [base_cwd, resolved_cwd]
-    if pwd := os.environ.get("PWD"):
-        try:
-            pwd_path = Path(pwd)
-            if pwd_path.is_absolute() and pwd_path.resolve() == resolved_cwd:
-                cwd_forms.append(pwd_path)
-        except (OSError, ValueError):
-            pass
-    return cwd_forms
-
-
-def _collect_tmp_forms(
-    tmp_root: Path,
-    basetemp: Path | None,
-    test_tmp: Path | None,
-    protected: set[Path],
-) -> list[Path]:
-    tmp_roots = {tmp_root, tmp_root.resolve(), Path("/")}
-    tmp_forms: list[Path] = [tmp_root, tmp_root.resolve()]
-    if basetemp is not None:
-        tmp_forms.extend(_collect_basetemp_ancestors(basetemp, tmp_roots, protected))
-    if test_tmp is not None:
-        tmp_forms.extend([test_tmp, test_tmp.resolve()])
-    return tmp_forms
-
-
-class PathScrubber:
-    """Deterministic longest-prefix scrubber for repo, home, and pytest temp paths."""
-
-    def __init__(
-        self,
-        *,
-        rootpath: Path,
-        raw_rootpath: Path | None = None,
-        cwd: Path | None = None,
-        home: Path | None = None,
-        basetemp: Path | None = None,
-        tmpdir: Path | None = None,
-        test_tmp: Path | None = None,
-    ) -> None:
-        root_resolved = rootpath.resolve()
-        cwd_forms = _collect_cwd_forms(root_resolved, cwd)
-        home_dir = home if home is not None else _safe_home()
-        protected = {Path("/"), rootpath, root_resolved}
-        if home_dir is not None:
-            protected.update({home_dir, home_dir.resolve()})
-        tmp_forms = _collect_tmp_forms(tmpdir or Path(tempfile.gettempdir()), basetemp, test_tmp, protected)
-
-        entries: list[tuple[Path, str, str]] = [
-            (rootpath, "", "."),
-            (root_resolved, "", "."),
-            *((p, "", ".") for p in ([raw_rootpath] if raw_rootpath is not None else [])),
-            *((p, "", ".") for p in cwd_forms),
-            *((p, "~/", "~") for p in ([home_dir, home_dir.resolve()] if home_dir is not None else [])),
-            *((p, "<tmp>/", "<tmp>") for p in tmp_forms),
-        ]
-        candidates: dict[str, tuple[str, str]] = {}
-        for path, prefix_repl, bare_repl in entries:
-            for raw in _path_string_variants(path):
-                candidates.setdefault(raw, (prefix_repl, bare_repl))
-
-        self._repls = candidates
-        if candidates:
-            ordered = sorted(candidates, key=len, reverse=True)
-            joined = "|".join(re.escape(raw) for raw in ordered)
-            self._pattern: re.Pattern[str] | None = re.compile(
-                rf"(?<![A-Za-z0-9._-])({joined})(?:(\\\\|[/\\])|(?=$|[^A-Za-z0-9._/\\-]))"
-            )
+def _build_lps(pattern: str) -> list[int]:
+    lps = [0] * len(pattern)
+    length = 0
+    idx = 1
+    while idx < len(pattern):
+        if pattern[idx] == pattern[length]:
+            length += 1
+            lps[idx] = length
+            idx += 1
+        elif length:
+            length = lps[length - 1]
         else:
-            self._pattern = None
-
-    def scrub(self, text: str) -> str:
-        """Replace configured absolute paths and pytest temp prefixes with portable placeholders."""
-        if not text:
-            return text
-        result = text
-        if self._pattern is not None:
-            result = self._pattern.sub(lambda m: self._repls[m.group(1)][0 if m.group(2) else 1], result)
-        return _PYTEST_TEMP_SUFFIX_RE.sub("<tmp>", result)
+            idx += 1
+    return lps
 
 
-def has_unsafe_unicode(text: str) -> bool:
-    """Return True when text contains ANSI escapes or Unicode Cc, Cf, Cs, Zl, or Zp characters."""
-    return "\x1b" in text or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") for ch in text)
+def _match_ellipsis_tail(body: str, after: int, secret: str, prefix_len: int, *, min_tail: int) -> int:
+    max_tail = min(len(secret) - prefix_len, len(body) - after)
+    if max_tail < min_tail:
+        return 0
+    first_after = body[after]
+    sec_len = len(secret)
+    for tail_len in range(max_tail, min_tail - 1, -1):
+        if secret[sec_len - tail_len] == first_after and body.startswith(secret[sec_len - tail_len :], after):
+            return tail_len
+    return 0
 
 
-def strip_unsafe_unicode(text: str, *, multiline: bool = False) -> str:
-    """Strip ANSI escapes and Unicode Cc, Cf (including Tag chars), Cs (surrogates), and Zl/Zp characters."""
-    cleaned = _ANSI_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+def _ellipsis_match_end(body: str, idx: int, secret: str, matched: int) -> int | None:
+    if matched < MIN_ELLIPSIS_PREFIX_LEN:
+        return None
+    if body.startswith("...", idx):
+        ellipsis_len = 3
+    elif body.startswith("\u2026", idx):
+        ellipsis_len = 1
+    else:
+        return None
+    after = idx + ellipsis_len
+    min_tail = 1 if matched >= MIN_TRUNCATED_SECRET_PREFIX_LEN else MIN_ELLIPSIS_SUFFIX_LEN
+    tail_len = _match_ellipsis_tail(body, after, secret, matched, min_tail=min_tail)
+    if tail_len >= MIN_ELLIPSIS_SUFFIX_LEN or matched >= MIN_TRUNCATED_SECRET_PREFIX_LEN:
+        return after + tail_len
+    return None
+
+
+def _scrub_truncated_secret(body: str, secret: str) -> str:
+    if secret[:MIN_ELLIPSIS_PREFIX_LEN] not in body:
+        return body
+    lps = _build_lps(secret)
+    sec_len = len(secret)
     out: list[str] = []
-    for ch in cleaned:
-        cat = unicodedata.category(ch)
-        if cat in ("Cf", "Cs"):
+    emit_from = 0
+    matched = 0
+    idx = 0
+    while idx < len(body):
+        end = _ellipsis_match_end(body, idx, secret, matched)
+        if end is not None:
+            out.append(body[emit_from : idx - matched])
+            out.append(REDACTED_PLACEHOLDER)
+            idx = end
+            emit_from = end
+            matched = 0
             continue
-        if cat in ("Zl", "Zp"):
-            out.append("\n" if multiline else " ")
-            continue
-        if cat == "Cc":
-            if ch == "\n":
-                out.append("\n" if multiline else " ")
-            elif ch == "\t":
-                out.append("    " if multiline else " ")
-            continue
-        out.append(ch)
-    result = "".join(out)
-    if not multiline:
-        result = re.sub(r"[ ]{2,}", " ", result).strip()
-    return result
-
-
-def strip_html_comments(text: str) -> str:
-    """Remove HTML comments to a fixed point and neutralize any remaining comment openers."""
-    previous = None
-    current = text
-    while current != previous:
-        previous = current
-        current = _HTML_COMMENT_RE.sub("", current)
-    return current.replace("<!--", "&lt;!--")
-
-
-def truncate_text(text: str, max_len: int) -> str:
-    """Deterministically bound string length with an explicit marker."""
-    if max_len <= 0 or len(text) <= max_len:
-        return text
-    keep = max(0, max_len - len(TRUNCATION_MARKER))
-    return f"{text[:keep].rstrip()}{TRUNCATION_MARKER}"
+        ch = body[idx]
+        while matched > 0 and secret[matched] != ch:
+            matched = lps[matched - 1]
+        if secret[matched] == ch:
+            matched += 1
+        if matched == sec_len:
+            out.append(body[emit_from : idx + 1 - matched])
+            out.append(REDACTED_PLACEHOLDER)
+            emit_from = idx + 1
+            matched = 0
+        idx += 1
+    if matched >= MIN_TRUNCATED_SECRET_PREFIX_LEN:
+        out.append(body[emit_from : len(body) - matched])
+        out.append(REDACTED_PLACEHOLDER)
+        return "".join(out)
+    if emit_from == 0:
+        return body
+    out.append(body[emit_from:])
+    return "".join(out)
 
 
 def scrub_secrets(text: str, secret_values: set[str]) -> str:
-    """Replace any recorded non-trivial secret strings (including truncated prefixes) with the redaction placeholder."""
+    """Replace any recorded non-trivial secret strings (including truncated or ellipsized fragments)."""
     if not text or not secret_values:
         return text
     ordered = sorted(secret_values, key=len, reverse=True)
@@ -337,20 +279,13 @@ def scrub_secrets(text: str, secret_values: set[str]) -> str:
             continue
         if secret in text:
             text = text.replace(secret, REDACTED_PLACEHOLDER)
-        if len(secret) >= MIN_TRUNCATED_SECRET_PREFIX_LEN:
+        if len(secret) >= MIN_ELLIPSIS_PREFIX_LEN:
             has_marker = text.endswith(TRUNCATION_MARKER)
             body = text.removesuffix(TRUNCATION_MARKER) if has_marker else text
-            prefix = secret[:MIN_TRUNCATED_SECRET_PREFIX_LEN]
-            start = 0
-            while (idx := body.find(prefix, start)) != -1:
-                if secret.startswith(body[idx:]):
-                    text = f"{body[:idx]}{REDACTED_PLACEHOLDER}{TRUNCATION_MARKER if has_marker else ''}"
-                    break
-                start = idx + 1
+            scrubbed_body = _scrub_truncated_secret(body, secret)
+            if scrubbed_body != body:
+                text = f"{scrubbed_body}{TRUNCATION_MARKER if has_marker else ''}"
     return text
-
-
-_BARE_PATH_PLACEHOLDERS: frozenset[str] = frozenset({".", "~", "~/", "<tmp>", "<tmp>/"})
 
 
 def sanitize_single_line(
@@ -375,12 +310,6 @@ def sanitize_single_line(
                 augmented.add(scrubbed_secret)
         value = scrub_secrets(value, augmented)
     return truncate_text(value, max_len)
-
-
-def sanitize_heading_text(text: str, scrubber: PathScrubber, *, max_len: int = MAX_STRING_LEN) -> str:
-    """Sanitize authored heading text (title/module/section) before JSON and Markdown emission."""
-    cleaned = strip_html_comments(strip_unsafe_unicode(text, multiline=False))
-    return truncate_text(scrubber.scrub(cleaned).strip(), max_len)
 
 
 def _add_secret_candidate(candidate: str, secret_sink: set[str]) -> None:
@@ -410,8 +339,8 @@ def _record_secret_bytes(raw_bytes: bytes, secret_sink: set[str]) -> None:
 
 
 def _record_secret_leaf(raw: object, secret_sink: set[str]) -> bool:
-    if isinstance(raw, str):
-        _record_secret_string(raw, secret_sink)
+    if isinstance(raw, (str, UserString)):
+        _record_secret_string(str(raw), secret_sink)
         return True
     if isinstance(raw, (bytes, bytearray, memoryview)):
         _record_secret_bytes(bytes(raw), secret_sink)
@@ -450,10 +379,14 @@ def _record_secret(
             _record_secret(child, secret_sink, depth=depth + 1, budget=budget)
 
 
+def _is_general_sequence_or_set(value: object) -> bool:
+    return isinstance(value, (Sequence, AbstractSet)) and not isinstance(value, _NON_SEQUENCE_TYPES)
+
+
 def _iter_harvest_children(value: object) -> Iterable[tuple[str | None, object]]:
     if isinstance(value, Mapping):
         return ((k if isinstance(k, str) else None, v) for k, v in value.items())
-    if isinstance(value, (list, tuple, AbstractSet)):
+    if _is_general_sequence_or_set(value) and isinstance(value, Iterable):
         return ((None, item) for item in value)
     return ()
 
@@ -484,6 +417,27 @@ def harvest_secrets(
         harvest_secrets(child_val, secret_sink, key=child_key, depth=depth + 1, budget=budget)
 
 
+def _normalize_primitive_scalar(
+    value: object,
+    scrubber: PathScrubber,
+    *,
+    allow_path: bool,
+    max_len: int,
+) -> tuple[bool, JsonScalar]:
+    if value is None or isinstance(value, bool):
+        return True, bool(value) if value is not None else None
+    if isinstance(value, int):
+        return True, int(value)
+    if isinstance(value, float):
+        plain = float(value)
+        return True, plain if math.isfinite(plain) else str(plain)
+    if isinstance(value, (str, UserString)):
+        return True, sanitize_single_line(str(value), scrubber, max_len=max_len)
+    if allow_path and isinstance(value, Path):
+        return True, sanitize_single_line(value.as_posix(), scrubber, max_len=max_len)
+    return False, None
+
+
 def _normalize_scalar(
     value: object,
     scrubber: PathScrubber,
@@ -493,24 +447,41 @@ def _normalize_scalar(
     max_len: int = MAX_STRING_LEN,
 ) -> tuple[bool, JsonScalar]:
     if isinstance(value, MaskedValue):
-        _record_secret(value.raw, secret_sink)
+        _record_secret(value.raw, secret_sink, budget=[MAX_SECRET_HARVEST_NODES])
         return True, REDACTED_PLACEHOLDER
     if isinstance(value, enum.Enum):
         value = value.value
-    if value is None:
-        return True, None
-    if isinstance(value, bool):
-        return True, bool(value)
-    if isinstance(value, int):
-        return True, int(value)
-    if isinstance(value, float):
-        plain = float(value)
-        return True, plain if math.isfinite(plain) else str(plain)
-    if isinstance(value, str):
-        return True, sanitize_single_line(value, scrubber, max_len=max_len)
-    if allow_path and isinstance(value, Path):
-        return True, sanitize_single_line(value.as_posix(), scrubber, max_len=max_len)
-    return False, None
+    return _normalize_primitive_scalar(value, scrubber, allow_path=allow_path, max_len=max_len)
+
+
+def _normalize_parametrize_seq(
+    value: tuple[object, ...] | list[object],
+    scrubber: PathScrubber,
+    *,
+    secret_sink: set[str] | None,
+    max_len: int,
+) -> tuple[bool, JsonValue]:
+    items: list[JsonValue] = []
+    budget = [MAX_SECRET_HARVEST_NODES]
+    for idx, item in enumerate(value):
+        if idx >= MAX_COLLECTION_ITEMS:
+            if idx == MAX_COLLECTION_ITEMS:
+                items.append(TRUNCATION_MARKER)
+            if budget[0] <= 0:
+                break
+            harvest_secrets(item, secret_sink, budget=budget)
+            continue
+        item_ok, item_val = _normalize_scalar(
+            item, scrubber, allow_path=False, secret_sink=secret_sink, max_len=max_len
+        )
+        if not item_ok:
+            for rest_item in value[idx:]:
+                if budget[0] <= 0:
+                    break
+                harvest_secrets(rest_item, secret_sink, budget=budget)
+            return False, None
+        items.append(item_val)
+    return True, items
 
 
 def normalize_parametrize_value(
@@ -523,31 +494,13 @@ def normalize_parametrize_value(
 ) -> tuple[bool, JsonValue]:
     """Normalize a `@pytest.mark.parametrize` value, ignoring complex fixture objects."""
     if isinstance(value, MaskedValue) or force_mask:
-        _record_secret(value, secret_sink)
+        _record_secret(value, secret_sink, budget=[MAX_SECRET_HARVEST_NODES])
         return True, REDACTED_PLACEHOLDER
     ok, scalar = _normalize_scalar(value, scrubber, allow_path=False, secret_sink=secret_sink, max_len=max_len)
     if ok:
         return True, scalar
     if isinstance(value, (tuple, list)):
-        items: list[JsonValue] = []
-        budget = [MAX_SECRET_HARVEST_NODES]
-        for idx, item in enumerate(value):
-            if idx >= MAX_COLLECTION_ITEMS:
-                if idx == MAX_COLLECTION_ITEMS:
-                    items.append(TRUNCATION_MARKER)
-                harvest_secrets(item, secret_sink, budget=budget)
-                continue
-            item_ok, item_val = _normalize_scalar(
-                item, scrubber, allow_path=False, secret_sink=secret_sink, max_len=max_len
-            )
-            if not item_ok:
-                for rest_item in value[idx:]:
-                    if budget[0] <= 0:
-                        break
-                    harvest_secrets(rest_item, secret_sink, budget=budget)
-                return False, None
-            items.append(item_val)
-        return True, items
+        return _normalize_parametrize_seq(value, scrubber, secret_sink=secret_sink, max_len=max_len)
     harvest_secrets(value, secret_sink)
     return False, None
 
@@ -565,8 +518,7 @@ def _normalize_record_mapping(
     budget = [MAX_SECRET_HARVEST_NODES]
     for idx, (raw_k, raw_v) in enumerate(sorted_items):
         if not isinstance(raw_k, str):
-            msg = f"record() mapping keys must be str, got {type(raw_k).__name__}"
-            raise TypeError(msg)
+            raise TypeError(f"record() mapping keys must be str, got {type(raw_k).__name__}")
         if idx >= MAX_COLLECTION_ITEMS:
             if idx == MAX_COLLECTION_ITEMS:
                 result["_truncated"] = TRUNCATION_MARKER
@@ -587,7 +539,7 @@ def _normalize_record_mapping(
     return result
 
 
-def normalize_record_value(
+def normalize_record_value(  # noqa: PLR0913 # keep keyword-only options compatible for callers and tests
     value: object,
     scrubber: PathScrubber,
     *,
@@ -598,7 +550,7 @@ def normalize_record_value(
 ) -> JsonValue:
     """Normalize a `record()` value recursively, rejecting blind arbitrary object `repr()`."""
     if isinstance(value, MaskedValue) or force_mask:
-        _record_secret(value, secret_sink)
+        _record_secret(value, secret_sink, budget=[MAX_SECRET_HARVEST_NODES])
         return REDACTED_PLACEHOLDER
     ok, scalar = _normalize_scalar(value, scrubber, allow_path=True, secret_sink=secret_sink, max_len=max_len)
     if ok:
@@ -606,7 +558,7 @@ def normalize_record_value(
     if depth >= MAX_RECORD_DEPTH:
         harvest_secrets(value, secret_sink, depth=depth)
         return TRUNCATION_MARKER
-    if isinstance(value, (list, tuple, AbstractSet)):
+    if _is_general_sequence_or_set(value) and isinstance(value, Iterable):
         seq = sorted(value, key=lambda x: (type(x).__name__, str(x))) if isinstance(value, AbstractSet) else value
         items: list[JsonValue] = []
         budget = [MAX_SECRET_HARVEST_NODES]
@@ -614,6 +566,8 @@ def normalize_record_value(
             if idx >= MAX_COLLECTION_ITEMS:
                 if idx == MAX_COLLECTION_ITEMS:
                     items.append(TRUNCATION_MARKER)
+                if budget[0] <= 0:
+                    break
                 harvest_secrets(item, secret_sink, depth=depth + 1, budget=budget)
                 continue
             items.append(
@@ -628,11 +582,10 @@ def normalize_record_value(
         return items
     if isinstance(value, Mapping):
         return _normalize_record_mapping(value, scrubber, secret_sink=secret_sink, max_len=max_len, depth=depth)
-    msg = (
+    raise TypeError(
         f"record() accepts JSON-safe scalars, Path, sequences, or mappings, not {type(value).__name__}; "
         "pass an explicit deterministic string instead"
     )
-    raise TypeError(msg)
 
 
 def scrub_json_value(
@@ -655,86 +608,3 @@ def scrub_json_value(
             for k, v in value.items()
         }
     return value
-
-
-def _strip_single_trailing_period(line: str) -> str:
-    if line.endswith(".") and not line.endswith(".."):
-        return line[:-1]
-    return line
-
-
-def split_pep257_docstring(raw: str | None) -> tuple[str | None, str]:
-    """Split a docstring into (first_line_heading, remaining_dedented_body)."""
-    if not raw:
-        return None, ""
-    dedented = textwrap.dedent(raw).strip()
-    if not dedented:
-        return None, ""
-    first, sep, rest = dedented.partition("\n")
-    heading = _strip_single_trailing_period(first.strip())
-    body = textwrap.dedent(rest).strip() if sep else ""
-    return heading or None, body
-
-
-def sanitize_docstring(raw: str, scrubber: PathScrubber) -> str:
-    """Sanitize a docstring body to clean, scrubbed plain text for the data model and JSON."""
-    if not raw:
-        return ""
-    text = textwrap.dedent(raw).strip()
-    text = strip_unsafe_unicode(text, multiline=True)
-    text = scrubber.scrub(text)
-    text = strip_html_comments(text)
-    text = truncate_text(text, MAX_SUMMARY_LEN)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
-
-
-def _strip_test_affixes(name: str) -> str:
-    if name.startswith("test_") and len(name) > 5:
-        return name[5:]
-    if name.endswith("_test") and len(name) > 5:
-        return name[:-5]
-    return name
-
-
-def _normalize_class_segment(class_name: str) -> str:
-    raw = class_name[4:] if class_name.startswith("Test") and len(class_name) > 4 else class_name
-    expanded = _CAMEL_BOUNDARY_RE.sub(lambda m: f"{m.group(1) or m.group(3)}-{m.group(2) or m.group(4)}", raw)
-    return re.sub(r"[^A-Za-z0-9]+", "-", expanded.upper()).strip("-")
-
-
-def derive_module_slug(rel_path_from_claims_root: Path) -> str:
-    """Derive a validated flat slug from a test path relative to `--claims-root`."""
-    parts = list(rel_path_from_claims_root.with_suffix("").parts)
-    if not parts:
-        msg = f"Cannot derive module slug from empty path: {rel_path_from_claims_root}"
-        raise ValueError(msg)
-    parts[-1] = _strip_test_affixes(parts[-1])
-    cleaned: list[str] = []
-    for part in parts:
-        norm = re.sub(r"[^a-z0-9-]+", "-", part.lower().replace("_", "-")).strip("-")
-        if norm:
-            cleaned.append(norm)
-    slug = re.sub(r"-{2,}", "-", "-".join(cleaned)).strip("-")
-    if not slug or not VALID_SLUG_RE.fullmatch(slug) or slug in RESERVED_SLUGS:
-        msg = f"Invalid or reserved claim module slug {slug!r} derived from {rel_path_from_claims_root.as_posix()!r}"
-        raise ValueError(msg)
-    return slug
-
-
-def derive_claim_id(module_slug: str, func_name: str, *, class_name: str | None = None) -> str:
-    """Derive an uppercase-hyphen claim ID from module slug, optional class, and `def test_*` name."""
-    prefix = re.sub(r"-{2,}", "-", module_slug.upper().replace("_", "-")).strip("-")
-    raw_body = _strip_test_affixes(func_name)
-    body = re.sub(r"[^A-Za-z0-9]+", "-", raw_body.upper()).strip("-")
-    cls_part = _normalize_class_segment(class_name) if class_name else ""
-
-    if cls_part and cls_part != prefix and not body.startswith(f"{cls_part}-") and body != cls_part:
-        combined = f"{cls_part}-{body}" if body else cls_part
-    else:
-        combined = body
-
-    claim_id = combined if combined == prefix or combined.startswith(f"{prefix}-") else f"{prefix}-{combined}"
-    if not VALID_ID_RE.fullmatch(claim_id):
-        msg = f"Derived claim ID {claim_id!r} exceeds bounds or contains invalid characters"
-        raise ValueError(msg)
-    return claim_id

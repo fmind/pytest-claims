@@ -712,3 +712,159 @@ def test_rerun_todo_subtest(subtests) -> None:
     )
     res = pytester.runpytest("tests/claims")
     assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
+
+
+def test_rerun_with_claims_discards_failed_attempt_and_keeps_passed_attempt(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/conftest.py",
+        """from _pytest.runner import CallInfo
+
+
+def pytest_runtest_protocol(item, nextitem):
+    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+    s1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_setup(item=item), when="setup")
+    rep_s1 = item.ihook.pytest_runtest_makereport(item=item, call=s1)
+    rep_s1.outcome = "rerun"
+    item.ihook.pytest_runtest_logreport(report=rep_s1)
+    c1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_call(item=item), when="call")
+    rep_c1 = item.ihook.pytest_runtest_makereport(item=item, call=c1)
+    assert rep_c1.failed
+    rep_c1.outcome = "rerun"
+    item.ihook.pytest_runtest_logreport(report=rep_c1)
+
+    s2 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_setup(item=item), when="setup")
+    rep_s2 = item.ihook.pytest_runtest_makereport(item=item, call=s2)
+    item.ihook.pytest_runtest_logreport(report=rep_s2)
+    c2 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_call(item=item), when="call")
+    rep_c2 = item.ihook.pytest_runtest_makereport(item=item, call=c2)
+    assert rep_c2.passed
+    item.ihook.pytest_runtest_logreport(report=rep_c2)
+    t2 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_teardown(item=item, nextitem=nextitem), when="teardown")
+    rep_t2 = item.ihook.pytest_runtest_makereport(item=item, call=t2)
+    item.ihook.pytest_runtest_logreport(report=rep_t2)
+    item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+    return True
+""",
+    )
+    write_file(
+        pytester.path,
+        "tests/claims/test_retry_claim.py",
+        '''"""Retry Claim"""
+
+import pytest
+from pytest_claims import claim, record, step
+
+_ATTEMPTS = 0
+
+
+@claim(id="RETRY-01")
+@pytest.mark.parametrize("echo", ["retry-secret-9999"])
+def test_passes_on_retry(echo: str) -> None:
+    """Fails on attempt 1 and passes on attempt 2 with secret redaction."""
+    global _ATTEMPTS
+    _ATTEMPTS += 1
+    if _ATTEMPTS == 1:
+        with step("Attempt 1 failed"):
+            record(attempt=1)
+        raise AssertionError("transient boom")
+    with step("Attempt 2 succeeded"):
+        record(attempt=2, token="retry-secret-9999")
+    assert echo
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
+    data = json.loads((pytester.path / "claims" / "json" / "retry-claim.json").read_text(encoding="utf-8"))
+    raw_json = (pytester.path / "claims" / "json" / "retry-claim.json").read_text(encoding="utf-8")
+    assert "retry-secret-9999" not in raw_json
+    claim_obj = data["claims"][0]
+    assert claim_obj["status"] == "implemented"
+    case = claim_obj["cases"][0]
+    assert case["reason"] is None
+    assert case["steps"] == [{"status": "passed", "title": "Attempt 2 succeeded"}]
+    rec_map = {r["key"]: r["value"] for r in case["records"] if "key" in r}
+    assert rec_map["attempt"] == 2
+    assert rec_map["token"] == "***"  # noqa: S105 # redaction placeholder assertion, not a password
+
+
+def test_reporter_logreport_ignores_rerun_outcome(tmp_path) -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from pytest_claims.reporter import ClaimsReporter, ReporterConfig
+
+    config = SimpleNamespace(rootpath=tmp_path, getini=lambda _name: False)
+    reporter = ClaimsReporter(
+        cast(Any, config),
+        ReporterConfig(
+            check_only=False,
+            preview_only=False,
+            draft=False,
+            claims_root=tmp_path / "tests" / "claims",
+            claims_dir=tmp_path / "claims",
+            formats=("json", "markdown"),
+        ),
+    )
+    rerun_report = SimpleNamespace(
+        nodeid="tests/claims/test_a.py::test_x",
+        outcome="rerun",
+        user_properties=[("pytest_claims", {"status": "broken", "when": "call", "reason": "flake"})],
+    )
+    reporter.pytest_runtest_logreport(cast(Any, rerun_report))
+    assert reporter._executions == {}
+
+
+def test_call_only_retry_keeps_claim_in_reports(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/conftest.py",
+        """from _pytest.runner import CallInfo
+
+
+def pytest_runtest_protocol(item, nextitem):
+    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+    s1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_setup(item=item), when="setup")
+    item.ihook.pytest_runtest_logreport(report=item.ihook.pytest_runtest_makereport(item=item, call=s1))
+    if item.name == "test_flaky":
+        c1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_call(item=item), when="call")
+        rep_c1 = item.ihook.pytest_runtest_makereport(item=item, call=c1)
+        rep_c1.outcome = "rerun"
+        item.ihook.pytest_runtest_logreport(report=rep_c1)
+    c2 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_call(item=item), when="call")
+    item.ihook.pytest_runtest_logreport(report=item.ihook.pytest_runtest_makereport(item=item, call=c2))
+    t1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_teardown(item=item, nextitem=nextitem), when="teardown")
+    item.ihook.pytest_runtest_logreport(report=item.ihook.pytest_runtest_makereport(item=item, call=t1))
+    item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+    return True
+""",
+    )
+    write_file(
+        pytester.path,
+        "tests/claims/test_call_retry.py",
+        '''"""Call Retry"""
+
+from pytest_claims import claim
+
+_CALLS = 0
+
+
+@claim(id="CRETRY-1")
+def test_flaky() -> None:
+    """Call-only rerun retains claim metadata."""
+    global _CALLS
+    _CALLS += 1
+    assert _CALLS >= 2
+
+
+@claim(id="CRETRY-2")
+def test_steady() -> None:
+    """Companion steady claim stays implemented."""
+    assert True
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
+    data = json.loads((pytester.path / "claims" / "json" / "call-retry.json").read_text(encoding="utf-8"))
+    assert [c["id"] for c in data["claims"]] == ["CRETRY-1", "CRETRY-2"]
+    assert all(c["status"] == "implemented" for c in data["claims"])

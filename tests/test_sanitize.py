@@ -5,12 +5,13 @@ from __future__ import annotations
 import enum
 import json
 import math
+from collections import UserList, UserString
 from pathlib import Path
 
 import pytest
 
 from pytest_claims.api import masked
-from pytest_claims.render import (
+from pytest_claims.markdown import (
     encode_md_link_path,
     escape_md_heading,
     escape_md_inline,
@@ -34,14 +35,6 @@ from pytest_claims.sanitize import (
     should_mask_entry,
     split_pep257_docstring,
     strip_unsafe_unicode,
-)
-from pytest_claims.storage import (
-    MAX_INDEX_JSON_BYTES,
-    SchemaVersionMismatchError,
-    check_claims_dir,
-    confine_subdir,
-    read_owned_files,
-    write_claims_dir,
 )
 
 
@@ -325,157 +318,6 @@ def test_pep257_docstring_split() -> None:
     assert split_pep257_docstring("   \n ") == (None, "")
 
 
-def test_confine_subdir_rejects_root_traversal_and_symlinks(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    outside = tmp_path / "outside"
-    repo.mkdir()
-    outside.mkdir()
-    link = repo / "linked_claims"
-    link.symlink_to(outside, target_is_directory=True)
-
-    assert confine_subdir(repo, "claims", option_name="--claims-dir") == (repo / "claims").resolve()
-
-    for bad in (".", "..", "../outside", "/", str(outside), "linked_claims", "linked_claims/sub"):
-        with pytest.raises(ValueError, match="--claims-dir"):
-            confine_subdir(repo, bad, option_name="--claims-dir")
-
-
-def test_read_owned_files_rejects_tampered_index_symlinks_and_version_mismatch(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    claims_dir = repo / "claims"
-    json_dir = claims_dir / "json"
-    json_dir.mkdir(parents=True)
-
-    # Traversal entry inside modules must fail closed.
-    (json_dir / "index.json").write_text(
-        json.dumps({"schema_version": 1, "modules": [{"slug": "../pyproject"}]}),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="Invalid module slug"):
-        read_owned_files(claims_dir)
-
-    # Reserved context slug inside modules must fail closed so hand-written CONTEXT.md is never owned or pruned.
-    (json_dir / "index.json").write_text(
-        json.dumps({"schema_version": 1, "modules": [{"slug": "context"}]}),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="Invalid module slug"):
-        read_owned_files(claims_dir)
-
-    # Tampered markdown path inside modules must fail closed.
-    (json_dir / "index.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "modules": [{"slug": "good", "markdown": "../pyproject.toml", "json": "json/good.json"}],
-            }
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="Tampered markdown entry"):
-        read_owned_files(claims_dir)
-
-    # Symlinked json/index.json must fail closed via O_NOFOLLOW.
-    target = tmp_path / "real.json"
-    target.write_text('{"schema_version": 1, "modules": []}', encoding="utf-8")
-    (json_dir / "index.json").unlink()
-    (json_dir / "index.json").symlink_to(target)
-    with pytest.raises(RuntimeError, match="symlinked"):
-        read_owned_files(claims_dir)
-
-    # Oversized json/index.json must fail closed.
-    (json_dir / "index.json").unlink()
-    (json_dir / "index.json").write_bytes(b" " * (MAX_INDEX_JSON_BYTES + 10))
-    with pytest.raises(RuntimeError, match="oversized"):
-        read_owned_files(claims_dir)
-
-    # Unsupported integer schema_version raises SchemaVersionMismatchError and maps to outdated in check mode.
-    (json_dir / "index.json").write_text(json.dumps({"schema_version": 99, "modules": []}), encoding="utf-8")
-    with pytest.raises(SchemaVersionMismatchError, match="schema_version 99"):
-        read_owned_files(claims_dir)
-    diffs, _ = check_claims_dir(
-        claims_dir,
-        repo,
-        {
-            "README.md": "# Claims\n",
-            "json/index.json": json.dumps({"schema_version": 1, "modules": []}) + "\n",
-        },
-    )
-    assert diffs == ["outdated: json/index.json"]
-
-
-def test_write_claims_dir_preserves_unowned_prunes_stale_and_pre_encodes_utf8(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    claims_dir = repo / "claims"
-    claims_dir.mkdir(parents=True)
-    hand_written = claims_dir / "NOTES.md"
-    hand_written.write_text("# Hand written\n", encoding="utf-8")
-
-    first_files = {
-        "README.md": "# Claims\n",
-        "json/index.json": json.dumps(
-            {
-                "formats": ["json", "markdown"],
-                "schema_version": 1,
-                "modules": [{"slug": "old", "markdown": "old.md", "json": "json/old.json"}],
-            }
-        )
-        + "\n",
-        "old.md": "# Old\n",
-        "json/old.json": "{}\n",
-    }
-    write_claims_dir(claims_dir, repo, first_files)
-    assert (claims_dir / "old.md").exists()
-    assert (claims_dir / "json" / "old.json").exists()
-    assert hand_written.read_text(encoding="utf-8") == "# Hand written\n"
-
-    # Unencodable UTF-8 surrogate must fail BEFORE pruning `old.md` or overwriting `json/index.json`.
-    bad_files = {
-        "README.md": "# Claims\n",
-        "json/index.json": json.dumps(
-            {
-                "formats": ["json", "markdown"],
-                "schema_version": 1,
-                "modules": [{"slug": "new", "markdown": "new.md", "json": "json/new.json"}],
-            }
-        )
-        + "\n",
-        "new.md": f"# Bad {b'\xff'.decode('utf-8', errors='surrogateescape')}\n",
-        "json/new.json": "{}\n",
-    }
-    with pytest.raises(UnicodeEncodeError):
-        write_claims_dir(claims_dir, repo, bad_files)
-    assert (claims_dir / "old.md").exists()
-    assert not (claims_dir / "new.md").exists()
-
-    # Second valid write prunes stale owned `old.md` and `json/old.json` while preserving unowned `NOTES.md`.
-    second_files = {
-        "README.md": "# Claims\n",
-        "json/index.json": json.dumps(
-            {
-                "formats": ["json", "markdown"],
-                "schema_version": 1,
-                "modules": [{"slug": "new", "markdown": "new.md", "json": "json/new.json"}],
-            }
-        )
-        + "\n",
-        "new.md": "# New\n",
-        "json/new.json": "{}\n",
-    }
-    write_claims_dir(claims_dir, repo, second_files)
-    assert not (claims_dir / "old.md").exists()
-    assert not (claims_dir / "json" / "old.json").exists()
-    assert (claims_dir / "new.md").exists()
-    assert (claims_dir / "json" / "new.json").exists()
-    assert hand_written.read_text(encoding="utf-8") == "# Hand written\n"
-
-    # Refuses to overwrite a pre-existing unowned file with a generated filename.
-    (claims_dir / "conflict.md").write_text("user content\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="unowned file"):
-        write_claims_dir(claims_dir, repo, {**second_files, "conflict.md": "# Overwritten\n"})
-    assert (claims_dir / "conflict.md").read_text(encoding="utf-8") == "user content\n"
-
-
 def test_sensitive_key_plurals_numbers_and_compounds() -> None:
     for sensitive in (
         "tokens",
@@ -572,30 +414,11 @@ def test_container_secret_harvesting_and_unicode_order(tmp_path: Path) -> None:
     assert "***" in cleaned
 
 
-def test_trailing_newline_rejected_in_ids_and_generated_files(tmp_path: Path) -> None:
+def test_trailing_newline_rejected_in_claim_id() -> None:
     from pytest_claims.api import claim as claim_fn
 
     with pytest.raises(ValueError, match="Invalid claim id"):
         claim_fn("Bad", id="CLAIM-1\n")
-
-    repo = tmp_path / "repo"
-    claims_dir = repo / "claims"
-    json_dir = claims_dir / "json"
-    json_dir.mkdir(parents=True)
-    (json_dir / "index.json").write_text(
-        json.dumps({"schema_version": 1, "modules": [{"slug": "bad\n"}]}),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="Invalid module slug"):
-        read_owned_files(claims_dir)
-
-    # Boolean schema_version True must not pass `== 1`.
-    (json_dir / "index.json").write_text(
-        json.dumps({"schema_version": True, "modules": []}),
-        encoding="utf-8",
-    )
-    with pytest.raises(RuntimeError, match="schema_version"):
-        read_owned_files(claims_dir)
 
 
 def test_allowlist_blocks_list_fences_multiline_links_unmatched_backticks_and_ref_defs(tmp_path: Path) -> None:
@@ -804,48 +627,6 @@ def test_slug_underscore_normalization_and_class_scoped_claim_ids() -> None:
     assert derive_claim_id("auth", "test_expired_token", class_name="TestRefresh") == "AUTH-REFRESH-EXPIRED-TOKEN"
 
 
-def test_write_and_check_claims_dir_reject_symlink_parent_and_produce_diff(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    real_dir = repo / "real"
-    real_dir.mkdir(parents=True)
-    link_dir = repo / "link"
-    link_dir.symlink_to(real_dir, target_is_directory=True)
-    sub = link_dir / "sub"
-    sub.mkdir()
-
-    files = {
-        "README.md": "# Claims\n",
-        "json/index.json": json.dumps({"formats": ["json", "markdown"], "schema_version": 1, "modules": []}) + "\n",
-    }
-    with pytest.raises(ValueError, match="symlink"):
-        write_claims_dir(sub, repo, files)
-
-    claims_dir = repo / "claims"
-    assert check_claims_dir(claims_dir, repo, files)[0] == ["missing: README.md", "missing: json/index.json"]
-    write_claims_dir(claims_dir, repo, files)
-    assert check_claims_dir(claims_dir, repo, files) == ([], "")
-
-    # Mutate content on disk: check_claims_dir detects drift and emits unified diff without writing.
-    (claims_dir / "README.md").write_text("# Stale\n", encoding="utf-8")
-    diffs, unified = check_claims_dir(claims_dir, repo, files)
-    assert diffs == ["outdated: README.md"]
-    assert "-# Stale" in unified
-    assert "+# Claims" in unified
-    assert (claims_dir / "README.md").read_text(encoding="utf-8") == "# Stale\n"
-
-    # CRLF line endings must be detected as byte drift by check_claims_dir.
-    (claims_dir / "README.md").write_bytes(b"# Claims\r\n")
-    assert check_claims_dir(claims_dir, repo, files)[0] == ["outdated: README.md"]
-
-    # Regular file target or parent must fail closed with RuntimeError, not uncaught OSError.
-    regular_file = repo / "README.md"
-    regular_file.write_text("# Docs\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="regular directory"):
-        write_claims_dir(regular_file, repo, files)
-    with pytest.raises(ValueError, match="non-directory"):
-        write_claims_dir(regular_file / "sub", repo, files)
-
-
 def test_unicode_obfuscated_sensitive_keys_are_redacted_and_harvested(tmp_path: Path) -> None:
     scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
     for obfuscated in ("pass\u200bword", "to\x1b[31mken", "api_\u202ekey"):
@@ -956,3 +737,81 @@ def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_i
             },
             formats=("json", "markdown"),
         )
+
+
+def test_scrub_secrets_redacts_mid_truncated_saferepr_and_ellipsis(tmp_path: Path) -> None:
+    from _pytest._io.saferepr import saferepr
+
+    scrubber = PathScrubber(rootpath=tmp_path)
+    jwt = "eyJhbGciOiJSUzI1NiJ9." + ("A" * 130) + "." + ("B" * 130)
+    pem_hdr = f"{'-' * 5}BEGIN PRIVATE KEY{'-' * 5}"
+    pem_ftr = f"{'-' * 5}END PRIVATE KEY{'-' * 5}"
+    pem = pem_hdr + "\n" + ("MIIE-synthetic-line-" * 20) + "\n" + pem_ftr
+    secrets: set[str] = set()
+    normalize_record_value(masked(jwt), scrubber, secret_sink=secrets)
+    normalize_record_value(masked(pem), scrubber, secret_sink=secrets)
+
+    jwt_err = f"assert {saferepr(jwt)} == 'expected'"
+    scrubbed_jwt = sanitize_single_line(jwt_err, scrubber, secret_values=secrets)
+    assert "eyJhbGciOiJSUzI1NiJ9" not in scrubbed_jwt
+    assert "AAAAAAAAAA" not in scrubbed_jwt
+    assert "BBBBBBBBBB" not in scrubbed_jwt
+    assert "***" in scrubbed_jwt
+
+    pem_err = f"assert {saferepr(pem)} == 'expected'"
+    scrubbed_pem = sanitize_single_line(pem_err, scrubber, secret_values=secrets)
+    assert "MIIE-synthetic-line" not in scrubbed_pem
+    assert "***" in scrubbed_pem
+
+    mid_ellipsis = f"Invalid token {jwt[:24]}... for user"
+    scrubbed_mid = sanitize_single_line(mid_ellipsis, scrubber, secret_values=secrets)
+    assert "eyJhbGciOiJSUzI1NiJ9" not in scrubbed_mid
+    assert scrubbed_mid == "Invalid token *** for user"
+
+    unicode_ellipsis = f"Invalid token {jwt[:24]}\u2026 for user"
+    scrubbed_uni = sanitize_single_line(unicode_ellipsis, scrubber, secret_values=secrets)
+    assert "eyJhbGciOiJSUzI1NiJ9" not in scrubbed_uni
+    assert scrubbed_uni == "Invalid token *** for user"
+
+
+def test_record_and_harvest_accept_general_sequences_and_reject_bytes(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path)
+    assert normalize_record_value(range(8000, 8003), scrubber) == [8000, 8001, 8002]
+
+    seq_secrets: set[str] = set()
+    norm = normalize_record_value(UserList(["a", masked("secret-seq-1234")]), scrubber, secret_sink=seq_secrets)
+    assert norm == ["a", "***"]
+    assert "secret-seq-1234" in seq_secrets
+
+    harvest_sink: set[str] = set()
+    harvest_secrets(UserList([{"api_key": "secret-harvest-9999"}]), harvest_sink)
+    assert "secret-harvest-9999" in harvest_sink
+
+    with pytest.raises(TypeError, match="JSON-safe scalars"):
+        normalize_record_value(b"abc", scrubber)
+
+    # UserString must normalize as str and harvest secrets without recursing into 1-char UserStrings.
+    assert normalize_record_value(UserString("abc"), scrubber) == "abc"
+    us_secrets: set[str] = set()
+    assert (
+        normalize_record_value(masked(UserString("secret-userstring-1234")), scrubber, secret_sink=us_secrets) == "***"
+    )
+    assert "secret-userstring-1234" in us_secrets
+
+    # Middle-ellipsized secret with 16+ prefix chars and 1-5 trailing suffix chars must redact suffix too.
+    sample_tail_val = "tok_synth_0123456789ABCDEFGH"
+    st_secrets = {sample_tail_val}
+    st_err = "assert 'tok_synth_01234567...DEFGH' == 'expected'"
+    assert sanitize_single_line(st_err, scrubber, secret_values=st_secrets) == "assert '***' == 'expected'"
+
+    # Repeated-prefix near-miss must complete in linear time (no quadratic stall).
+    big_secret = "S" * 4096
+    near_miss = ("S" * 4095) + "X"
+    assert scrub_secrets(near_miss, {big_secret}) == near_miss
+
+    # Large lazy sequence stops harvesting at MAX_SECRET_HARVEST_NODES instead of exhausting range().
+    lazy_sink: set[str] = set()
+    norm_lazy = normalize_record_value(range(10_000_000), scrubber, secret_sink=lazy_sink)
+    assert isinstance(norm_lazy, list)
+    assert len(norm_lazy) == 33
+    assert norm_lazy[-1] == "... [truncated]"

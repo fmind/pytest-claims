@@ -7,6 +7,7 @@ min_version = "2026.12.12"
 [settings]
 lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
+locked_require_checksum = true
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
 task.quiet = true
@@ -15,14 +16,18 @@ task.run_auto_install = false
 [tool_config]
 locked = true
 
+[task_config]
+dir = "{{config_root}}"
+
 [vars]
 uv = "uv run --locked"
 
 [tools]
-arbitre = "3.0.0"
+arbitre = "3.1.0"
 betterleaks = "2.0.3"
 dprint = "0.67.1"
-lefthook = "2.3.1"
+lefthook = "2.3.3"
+lychee = "0.24.2"
 python = "3.15.3"
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
 shellcheck = "0.12.0"
@@ -47,7 +52,10 @@ run = [
   "{{vars.uv}} ty check",
   "uv lock --check",
   "mise lock --check",
+  "mise tasks validate",
+  "lefthook validate",
   "dprint check",
+  "lychee --offline --include-fragments --no-progress --extensions md .",
   "arbitre --strict-exit",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
@@ -60,7 +68,7 @@ run = "{{vars.uv}} pytest tests/claims -n auto --dist loadscope --claims"
 
 [tasks.clean]
 description = "Remove build artifacts and caches"
-run = "rm -rf .cache .hypothesis .pytest_cache .ruff_cache .ty_cache dist"
+run = "rm -rf .cache .hypothesis .pytest_cache .ruff_cache .ty_cache build dist"
 
 [tasks.format]
 description = "Format Python sources, docs, and config files"
@@ -87,3 +95,7 @@ run = "{{vars.uv}} pytest -n auto --dist loadscope --claims-check"
 description = "Upgrade Python dependencies to latest compatible versions, refusing known malware"
 env = { UV_MALWARE_CHECK = "1" }
 run = "uv sync --all-groups --upgrade"
+
+[tasks.vuln]
+description = "Audit locked Python dependencies for known vulnerabilities (requires network)"
+run = "uv audit --locked"
