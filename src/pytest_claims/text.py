@@ -7,7 +7,7 @@ import re
 import tempfile
 import textwrap
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from pytest_claims.models import RESERVED_SLUGS, VALID_ID_RE, VALID_SLUG_RE
 
@@ -45,8 +45,8 @@ __all__ = [
 ]
 
 
-def _is_absolute_any_os(path: Path) -> bool:
-    return path.is_absolute() or bool(_WINDOWS_ABS_RE.match(str(path)))
+def _is_absolute_any_os(path: PurePath) -> bool:
+    return path.is_absolute() or path.as_posix().startswith("/") or bool(_WINDOWS_ABS_RE.match(str(path)))
 
 
 def safe_home() -> Path | None:

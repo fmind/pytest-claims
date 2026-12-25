@@ -907,7 +907,14 @@ def test_ellipsis_suffix_quote_ascii_json_status_suffix_and_namedtuple_regressio
         assert is_sensitive_key(key) is False
         assert should_mask_entry(key, "expired") is False
 
-    # 4. Relative basetemp is ignored; Windows case_insensitive matches differing case.
+    # 4. Relative basetemp is ignored; cross-OS rooted POSIX paths and Windows case_insensitive match cleanly.
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    from pytest_claims.text import _is_absolute_any_os
+
+    assert _is_absolute_any_os(PureWindowsPath("/", "tmp")) is True
+    assert _is_absolute_any_os(PureWindowsPath("out")) is False
+    assert _is_absolute_any_os(PurePosixPath("\\rel")) is False
     rel_scrubber = PathScrubber(rootpath=tmp_path, basetemp=Path("out"))
     assert rel_scrubber.scrub("Time out handling") == "Time out handling"
     win_root = Path(r"C:\Users\Alice\repo")
