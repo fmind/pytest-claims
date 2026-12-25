@@ -184,6 +184,8 @@ claims_forbid_fixtures = []
 
 **Monorepos and Windows**: Pass `--rootdir=.` when invoking `-c subdir/pyproject.toml`, and add `* text=auto eol=lf` in `.gitattributes` on Windows.
 
+**Switching formats**: When enabling `json` after a Markdown-only run, remove previously generated `.md` files in `claims/` once before running `--claims` because untracked files are never overwritten.
+
 JSON reports (`claims/json/index.json` and `claims/json/<slug>.json`) validate against [JSON Schema v1](https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v1.json).
 
 Skip `pytest-claims` for screenshots, videos, timing histograms, trend dashboards, Python < 3.12, or pytest < 9.0.
