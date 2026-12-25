@@ -96,7 +96,8 @@ description = "Upgrade Python deps, mise pins, GitHub Actions SHAs, and dprint p
 env = { UV_MALWARE_CHECK = "1" }
 run = [
   "uv sync --all-groups --upgrade",
-  "dot tool mise upgrade",
+  "mise upgrade --local --bump",
+  "mise lock",
   "arbitre update --apply",
   "dprint config update --minimum-dependency-age P2D --yes",
 ]

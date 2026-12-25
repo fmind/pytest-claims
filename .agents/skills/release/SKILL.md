@@ -29,7 +29,7 @@ uv version X.Y.Z
 
 ```bash
 mise run all
-TZ=UTC uv run --locked --python 3.12 pytest --claims-check
+( tmp_venv="$(mktemp -d)" && trap 'rm -rf "$tmp_venv"' EXIT && UV_PROJECT_ENVIRONMENT="$tmp_venv" TZ=UTC uv run --locked --python 3.12 pytest -n auto --dist worksteal --claims-check )
 ```
 
 ### 3. Tag to publish
