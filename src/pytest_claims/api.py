@@ -12,7 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast, overload, override
 
-from pytest_claims.models import CLAIM_MARKER, DECLARED_STATUSES, VALID_ID_RE, DeclaredStatus
+from pytest_claims.models import (
+    CLAIM_MARKER,
+    DeclaredStatus,
+    validate_claim_id,
+    validate_claim_reason,
+    validate_claim_status,
+    validate_claim_tags,
+    validate_claim_title,
+)
 
 if TYPE_CHECKING:
     import pytest
@@ -112,11 +120,12 @@ def claim(
             raise ValueError("@claim cannot combine a decorated callable with keyword arguments")
         decorated: Callable[..., object] = mark_factory(title=None, id=None, status=None, reason=None, tags=())(title)
         return decorated
-    if status is not None and status not in DECLARED_STATUSES:
-        raise ValueError(f"Invalid claim status {status!r}; expected one of: implemented, todo, skipped")
-    if id is not None and not VALID_ID_RE.fullmatch(id):
-        raise ValueError(f"Invalid claim id {id!r}; must match {VALID_ID_RE.pattern}")
-    return mark_factory(title=title, id=id, status=status, reason=reason, tags=tags)
+    clean_title = validate_claim_title(title)
+    clean_id = validate_claim_id(id)
+    clean_status = validate_claim_status(status)
+    clean_reason = validate_claim_reason(reason)
+    clean_tags = validate_claim_tags(tags)
+    return mark_factory(title=clean_title, id=clean_id, status=clean_status, reason=clean_reason, tags=clean_tags)
 
 
 def masked(value: object) -> MaskedValue:

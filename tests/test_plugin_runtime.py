@@ -159,7 +159,7 @@ def test_non_negative_square(x: int) -> None:
 ''',
     )
 
-    result = pytester.runpytest("tests/claims", "--claims")
+    result = pytester.runpytest_subprocess("tests/claims", "--claims")
     result.assert_outcomes(passed=1)
     props_json = json.loads((pytester.path / "claims" / "json" / "props.json").read_text(encoding="utf-8"))
     case = props_json["claims"][0]["cases"][0]
@@ -197,7 +197,7 @@ def test_always_fails(opaque: OpaqueFixture, x: int) -> None:
     assert x < 0, "positive integer violated bound"
 ''',
     )
-    res = pytester.runpytest("tests/claims", "--claims")
+    res = pytester.runpytest_subprocess("tests/claims", "--claims")
     assert res.ret == pytest.ExitCode.TESTS_FAILED
     md = (pytester.path / "claims" / "hyp-fail.md").read_text(encoding="utf-8")
     js = (pytester.path / "claims" / "json" / "hyp-fail.json").read_text(encoding="utf-8")
@@ -230,7 +230,7 @@ def test_hyp_subtest_fails(subtests, tmp_path: Path, x: int) -> None:
         assert False, f"boom at {tmp_path}/data.txt"
 ''',
     )
-    res = pytester.runpytest("tests/claims", "--claims")
+    res = pytester.runpytest_subprocess("tests/claims", "--claims")
     assert res.ret == pytest.ExitCode.TESTS_FAILED
     data = json.loads((pytester.path / "claims" / "json" / "hyp-sub.json").read_text(encoding="utf-8"))
     case = data["claims"][0]["cases"][0]
@@ -451,7 +451,8 @@ def test_step_and_record_caps(mode: str) -> None:
     assert_dprint_clean(pytester.path)
 
 
-def test_strict_ty_check_on_annotated_consumer_module(tmp_path: Path) -> None:
+@pytest.mark.parametrize("checker", ["ty", "mypy", "basedpyright"])
+def test_strict_ty_check_on_annotated_consumer_module(tmp_path: Path, checker: str) -> None:
     sample = tmp_path / "test_consumer.py"
     sample.write_text(
         '''"""Consumer
@@ -514,26 +515,32 @@ missing-type-argument = "error"
 """,
         encoding="utf-8",
     )
-    ty_bin = shutil.which("ty", path=str(Path(sys.executable).parent)) or shutil.which("ty")
-    assert ty_bin is not None
-    checkers: list[tuple[str, list[str]]] = [
-        ("ty", [ty_bin, "check", "--project", str(tmp_path)]),
-        (
+    if checker == "ty":
+        ty_bin = shutil.which("ty", path=str(Path(sys.executable).parent)) or shutil.which("ty")
+        assert ty_bin is not None
+        base_cmd = [ty_bin, "check", "--project", str(tmp_path)]
+    elif checker == "mypy":
+        base_cmd = [
+            sys.executable,
+            "-m",
             "mypy",
-            [sys.executable, "-m", "mypy", "--strict", "--no-error-summary", "--cache-dir", str(tmp_path / ".mypy")],
-        ),
-        ("basedpyright", [sys.executable, "-m", "basedpyright", "--level", "error", "--pythonpath", sys.executable]),
-    ]
-    for name, base_cmd in checkers:
-        proc = subprocess.run(
-            [*base_cmd, str(sample)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        assert proc.returncode == 0, f"{name} failed on valid consumer:\n{proc.stdout}{proc.stderr}"
+            "--strict",
+            "--no-error-summary",
+            "--cache-dir",
+            str(tmp_path / ".mypy"),
+        ]
+    else:
+        base_cmd = [sys.executable, "-m", "basedpyright", "--level", "error", "--pythonpath", sys.executable]
+
+    proc = subprocess.run(
+        [*base_cmd, str(sample)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"{checker} failed on valid consumer:\n{proc.stdout}{proc.stderr}"
 
     bad_combined = tmp_path / "test_bad_combined.py"
     bad_combined.write_text(
@@ -559,19 +566,85 @@ def test_bad_tags() -> None:
 ''',
         encoding="utf-8",
     )
-    for name, base_cmd in checkers:
-        bad_proc = subprocess.run(
-            [*base_cmd, str(bad_combined)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        output = bad_proc.stdout + bad_proc.stderr
-        assert bad_proc.returncode != 0, f"{name} failed to reject invalid consumer calls"
-        assert "13" in output, f"{name} missed invalid record(obj=CustomObj()) on line 13:\n{output}"
-        assert "16" in output, f"{name} missed invalid tags='cli' on line 16:\n{output}"
+    bad_proc = subprocess.run(
+        [*base_cmd, str(bad_combined)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    output = bad_proc.stdout + bad_proc.stderr
+    assert bad_proc.returncode != 0, f"{checker} failed to reject invalid consumer calls"
+    assert "13" in output, f"{checker} missed invalid record(obj=CustomObj()) on line 13:\n{output}"
+    assert "16" in output, f"{checker} missed invalid tags='cli' on line 16:\n{output}"
+
+
+def test_hypothesis_secret_redaction_and_bounded_collector(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    from pytest_claims.collector import MAX_SECRETS_PER_CASE, CallCollector
+    from pytest_claims.text import PathScrubber
+
+    write_file(
+        pytester.path,
+        "tests/claims/test_hyp_secret.py",
+        '''"""Hypothesis Secret Redaction"""
+
+from hypothesis import given, settings, strategies as st
+from pytest_claims import claim, masked, record, step
+
+
+@claim(id="HYP-SEC")
+@settings(max_examples=5)
+@given(x=st.text(min_size=1, max_size=8))
+def test_hypothesis_masks_secret_in_error(x: str) -> None:
+    """Hypothesis claims still redact masked() and sensitive-key secrets."""
+    secret = "sk_live_hyp_secret_9876543210"
+    with step(f"Try {secret}"):
+        record(api_key=masked(secret))
+    assert x == secret
+''',
+    )
+    junit = pytester.path / "hyp-sec.xml"
+    res = pytester.runpytest_subprocess("tests/claims", "--claims", f"--junitxml={junit}")
+    assert res.ret == pytest.ExitCode.TESTS_FAILED
+    md = (pytester.path / "claims" / "hyp-secret.md").read_text(encoding="utf-8")
+    js_text = (pytester.path / "claims" / "json" / "hyp-secret.json").read_text(encoding="utf-8")
+    props = "\n".join(re.findall(r'name="pytest_claims" value="([^"]*)"', junit.read_text(encoding="utf-8")))
+    for surface in (md, js_text, props):
+        assert "sk_live_hyp_secret_9876543210" not in surface
+    data = json.loads(js_text)
+    case = data["claims"][0]["cases"][0]
+    assert case["status"] == "broken"
+    assert case["steps"] == []
+    assert case["records"] == []
+    assert "***" in case["reason"]
+
+    # Bounded LRU keeps static secrets and most-recent dynamic secrets (e.g. shrunk failing example).
+    collector = CallCollector(
+        PathScrubber(rootpath=tmp_path),
+        initial_secrets={"static-param-secret-0000"},
+        secrets_only=True,
+    )
+    for idx in range(MAX_SECRETS_PER_CASE + 50):
+        collector.add_record_kw("api_key", f"dyn-secret-{idx:05d}")
+    retained = collector.secret_values
+    assert "static-param-secret-0000" in retained
+    assert f"dyn-secret-{MAX_SECRETS_PER_CASE + 49:05d}" in retained
+    assert "dyn-secret-00000" not in retained
+    assert len(retained) == MAX_SECRETS_PER_CASE + 1
+    assert collector.freeze_steps() == ()
+    assert collector.freeze_records() == ()
+
+    # Normal claims (secrets_only=False) never evict deferred-scrubbed secrets even past MAX_SECRETS_PER_CASE.
+    normal_collector = CallCollector(PathScrubber(rootpath=tmp_path), secrets_only=False)
+    first_val = "deferred-first-value-9999"
+    normal_collector.add_record_kw("note", f"saw {first_val}")
+    normal_collector.add_record_kw("api_key", first_val)
+    for idx in range(MAX_SECRETS_PER_CASE + 50):
+        normal_collector.add_record_kw("api_key", f"later-dyn-{idx:05d}")
+    frozen_map = {entry.key: entry.value for entry in normal_collector.freeze_records() if entry.key is not None}
+    assert first_val not in str(frozen_map)
+    assert frozen_map["note"] == "saw ***"
 
 
 def test_transitive_tmp_path_wrapper_fixture_is_deterministic(pytester: pytest.Pytester) -> None:

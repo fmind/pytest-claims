@@ -11,17 +11,16 @@ import pytest
 
 from pytest_claims.aggregate import NodeExecution, build_reports
 from pytest_claims.api import bind_collector, reset_collector
-from pytest_claims.markers import IN_CALL_KEY, PARSED_MARK_KEY, parse_claim_mark
+from pytest_claims.markers import PARSED_MARK_KEY, parse_claim_mark
 from pytest_claims.models import (
     STATUS_SEVERITY,
     IndexReport,
     ModuleReport,
     OutputFormat,
-    PhasePayload,
     StatusCounts,
     worst_status,
 )
-from pytest_claims.redaction import sanitize_single_line
+from pytest_claims.redaction import augment_secrets_with_scrubber, sanitize_single_line
 from pytest_claims.render import (
     render_index_json,
     render_index_markdown,
@@ -45,6 +44,7 @@ from pytest_claims.targets import (
     resolve_basetemp,
 )
 from pytest_claims.text import PathScrubber
+from pytest_claims.wire import PhasePayload
 from pytest_claims.worker import (
     CallCollector,
     CollectionState,
@@ -60,6 +60,7 @@ _USER_PROP_KEY = "pytest_claims"
 _CLAIM_META_KEY: pytest.StashKey[ParsedClaimMeta] = pytest.StashKey()
 _COLLECTOR_KEY: pytest.StashKey[CallCollector] = pytest.StashKey()
 _META_SENT_KEY: pytest.StashKey[bool] = pytest.StashKey()
+_REPORTER_IN_CALL_KEY: pytest.StashKey[bool] = pytest.StashKey()
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,7 +203,7 @@ class ClaimsReporter:
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_call(self, item: pytest.Item) -> Any:
-        """Create a collector for every claim call, binding `step()`/`record()` only outside Hypothesis."""
+        """Bind a collector for every claim call, keeping Hypothesis in secrets-only mode."""
         meta = item.stash.get(_CLAIM_META_KEY, None)
         if meta is None:
             yield
@@ -210,15 +211,15 @@ class ClaimsReporter:
         collector = CallCollector(
             self._get_scrubber(test_tmp=extract_cached_tmp_path(item)),
             initial_secrets=set(meta.param_secrets),
+            secrets_only=meta.is_hypothesis,
         )
         item.stash[_COLLECTOR_KEY] = collector
-        if meta.is_hypothesis:
-            yield
-            return
+        item.stash[_REPORTER_IN_CALL_KEY] = True
         tokens = bind_collector(collector)
         try:
             yield
         finally:
+            item.stash[_REPORTER_IN_CALL_KEY] = False
             reset_collector(tokens)
 
     # tryfirst=True ensures post-yield runs after `_pytest.skipping.pytest_runtest_makereport`.
@@ -243,9 +244,11 @@ class ClaimsReporter:
         if getattr(report, "outcome", None) == "rerun":
             return
 
-        if call.when == "call" and item.stash.get(IN_CALL_KEY, False):
+        if call.when == "call" and item.stash.get(_REPORTER_IN_CALL_KEY, False):
             if collector is not None:
-                sub_status, sub_raw_reason = classify_subtest_raw(report, call)
+                sub_status, sub_raw_reason = classify_subtest_raw(
+                    report, call, is_todo=(meta.wire.declared_status == "todo")
+                )
                 collector.add_subtest_outcome(sub_status, sub_raw_reason)
             return
 
@@ -255,28 +258,33 @@ class ClaimsReporter:
         scrubber = (
             collector.scrubber if collector is not None else self._get_scrubber(test_tmp=extract_cached_tmp_path(item))
         )
+        effective_secrets = augment_secrets_with_scrubber(secrets, scrubber)
         subtest_outcomes = collector.subtest_outcomes if (call.when == "call" and collector is not None) else ()
         phase_status, phase_reason = classify_phase(
             report,
             call,
-            PhaseContext(meta=meta, scrubber=scrubber, secrets=secrets, subtest_outcomes=subtest_outcomes),
+            PhaseContext(
+                meta=meta,
+                scrubber=scrubber,
+                secrets=effective_secrets,
+                subtest_outcomes=subtest_outcomes,
+                pre_augmented=True,
+            ),
         )
         steps = collector.freeze_steps() if (call.when == "call" and collector is not None) else ()
         records = collector.freeze_records() if (call.when == "call" and collector is not None) else ()
 
-        # Defer attaching meta until `call` (or failing/skipped `setup`, with `teardown` fallback) so runtime
-        # secrets recorded during the test scrub `meta.params` before leaving the worker.
-        should_send_meta = call.when == "call" or (
-            not item.stash.get(_META_SENT_KEY, False) and (call.when != "setup" or not report.passed)
-        )
+        # Defer attaching meta until `call` (or failing/skipped `setup`/`teardown`) so runtime
+        # secrets scrub `meta.params` before leaving the worker and `--setup-only` cannot fabricate claims.
+        should_send_meta = call.when == "call" or (not item.stash.get(_META_SENT_KEY, False) and not report.passed)
         wire_meta = None
         if should_send_meta:
             scrubbed_params = tuple(
                 (
-                    sanitize_single_line(k, scrubber, max_len=128, secret_values=secrets),
-                    scrub_json_value(v, secrets, scrubber),
+                    sanitize_single_line(k, scrubber, max_len=128, secret_values=effective_secrets, pre_augmented=True),
+                    scrub_json_value(v, effective_secrets, scrubber, pre_augmented=True),
                 )
-                for k, v in meta.params
+                for k, v in meta.wire.params
             )
             wire_meta = meta.to_wire_meta(scrubbed_params=scrubbed_params)
             item.stash[_META_SENT_KEY] = True
@@ -349,7 +357,9 @@ class ClaimsReporter:
     def _build_output_files(self, modules: Sequence[ModuleReport], index: IndexReport) -> dict[str, str]:
         files: dict[str, str] = {}
         if "markdown" in self.formats:
-            files[INDEX_MD_REL] = render_index_markdown(index, has_context=has_context_file(self.claims_dir))
+            files[INDEX_MD_REL] = render_index_markdown(
+                index, has_context=has_context_file(self.claims_dir, rootpath=self.rootpath)
+            )
             for mod in modules:
                 files[f"{mod.slug}.md"] = render_module_markdown(
                     mod, rootpath=self.rootpath, claims_dir=self.claims_dir
@@ -370,7 +380,7 @@ class ClaimsReporter:
             self._note("skipped preview due to collection or session error.")
             return
         try:
-            modules, index = build_reports(self._executions, formats=self.formats)
+            modules, index = build_reports(self._executions, formats=("json", "markdown"))
         except ValueError as exc:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -382,7 +392,10 @@ class ClaimsReporter:
         self._note(f"preview {_format_counts_summary(len(modules), counts)[:-1]}; no files written)")
         if len(modules) > 1:
             self._summary_preview.append(
-                (INDEX_MD_REL, render_index_markdown(index, has_context=has_context_file(self.claims_dir)))
+                (
+                    INDEX_MD_REL,
+                    render_index_markdown(index, has_context=has_context_file(self.claims_dir, rootpath=self.rootpath)),
+                )
             )
         for mod in modules:
             self._summary_preview.append(
@@ -402,18 +415,24 @@ class ClaimsReporter:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
             return
-        if not self.draft and index.counts.total == 0:
+        counts = index.counts
+        if not self.draft and counts.total == 0:
             self._fail_session(
                 session,
                 "zero claims executed under --claims-root; refusing to overwrite existing claims/ "
                 "(pass --claims-draft for empty suites).",
             )
             return
+        if not self.draft and counts.implemented == 0 and counts.broken == 0:
+            self._fail_session(
+                session,
+                "zero implemented claims executed; add implemented claims or pass --claims-draft for all-todo suites.",
+            )
+            return
 
         files = self._build_output_files(modules, index)
         has_json = "json" in self.formats
         rel_dir = self._format_rel_claims_dir()
-        counts = index.counts
         try:
             if self.check_only:
                 diffs, unified = check_claims_dir(self.claims_dir, self.rootpath, files, has_json=has_json)
@@ -432,12 +451,6 @@ class ClaimsReporter:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
             return
-
-        if not self.draft and counts.implemented == 0 and counts.broken == 0:
-            self._fail_session(
-                session,
-                "zero implemented claims executed; add implemented claims or pass --claims-draft for all-todo suites.",
-            )
 
     def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int | pytest.ExitCode) -> None:
         """Emit worker counts on xdist nodes, or write/check/preview reports on the controller."""

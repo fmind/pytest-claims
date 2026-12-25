@@ -959,3 +959,50 @@ def test_ellipsis_suffix_quote_ascii_json_status_suffix_and_namedtuple_regressio
     set_a = {tmp_path / "zzz_tmp" / "b.txt", Path("m.txt")}
     set_b = {tmp_path / "aaa_tmp" / "b.txt", Path("m.txt")}
     assert normalize_record_value(set_a, scrubber_a) == normalize_record_value(set_b, scrubber_b)
+
+
+def test_list_continuation_neutralization_heading_escapes_unicode_casefold_and_large_set(tmp_path: Path) -> None:
+    scrubber = PathScrubber(rootpath=tmp_path)
+
+    # CommonMark §5.2 list-continuation ATX headings, Setext underlines, and fences.
+    list_cont = (
+        "10. Note\n\n    ## Target Claim\n\n"
+        "10. Target Claim\n    ==============\n\n"
+        "10. Note\n\n    ~~~mermaid\n    graph LR; A-->B\n    ~~~"
+    )
+    cleaned = sanitize_markdown_body(sanitize_docstring(list_cont, scrubber))
+    assert "    \\## Target Claim" in cleaned
+    assert "    \\==============" in cleaned
+    assert "    \\~\\~\\~mermaid" in cleaned
+
+    # Headings escape non-intraword _, *, and ~ while preserving intraword underscores.
+    assert escape_md_heading("Supports __init__ and _private_ with user_id, *args, ~tilde~") == (
+        r"Supports \_\_init\_\_ and \_private\_ with user_id, \*args, \~tilde\~"
+    )
+
+    # Windows re.IGNORECASE simple-casefold equivalents (U+017F long s, U+212A Kelvin sign, sharp s) never raise KeyError.
+    win_root = Path(r"C:\Users\Smith\Kelvin\repo")
+    win_scrubber = PathScrubber(rootpath=tmp_path, raw_rootpath=win_root, case_insensitive=True)
+    assert win_scrubber.scrub("c:\\u\u017fers\\smith\\\u212aelvin\\repo\\tests\\a.py") == r"tests\a.py"
+    sharp_s_scrubber = PathScrubber(rootpath=tmp_path, raw_rootpath=Path(r"C:\Users\Weiß\repo"), case_insensitive=True)
+    assert sharp_s_scrubber.scrub(r"c:\users\weiß\repo\tests\a.py") == r"tests\a.py"
+
+    # >32-element AbstractSet[Path] sorts scrubbed forms before slicing at MAX_COLLECTION_ITEMS.
+    scrubber_z = PathScrubber(rootpath=tmp_path / "repo", test_tmp=tmp_path / "zzz_tmp")
+    scrubber_a = PathScrubber(rootpath=tmp_path / "repo", test_tmp=tmp_path / "aaa_tmp")
+    big_set_z = {Path(f"m_{i:02d}.txt") for i in range(32)} | {tmp_path / "zzz_tmp" / "a_first.txt"}
+    big_set_a = {Path(f"m_{i:02d}.txt") for i in range(32)} | {tmp_path / "aaa_tmp" / "a_first.txt"}
+    norm_z = normalize_record_value(big_set_z, scrubber_z)
+    norm_a = normalize_record_value(big_set_a, scrubber_a)
+    assert norm_z == norm_a
+    assert isinstance(norm_z, list)
+    assert norm_z[0] == "<tmp>/a_first.txt"
+
+    # >32-element AbstractSet[tuple[Path, int]] scrubs nested tuple paths before slicing.
+    tuple_set_z = {(Path(f"m_{i:02d}.txt"), i) for i in range(32)} | {(tmp_path / "zzz_tmp" / "a_first.txt", 0)}
+    tuple_set_a = {(Path(f"m_{i:02d}.txt"), i) for i in range(32)} | {(tmp_path / "aaa_tmp" / "a_first.txt", 0)}
+    tuple_norm_z = normalize_record_value(tuple_set_z, scrubber_z)
+    tuple_norm_a = normalize_record_value(tuple_set_a, scrubber_a)
+    assert tuple_norm_z == tuple_norm_a
+    assert isinstance(tuple_norm_z, list)
+    assert tuple_norm_z[0] == ["<tmp>/a_first.txt", 0]

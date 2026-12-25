@@ -2,24 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, cast
 
 import pytest
 
-from pytest_claims.markers import (
-    IN_CALL_KEY,
-    PARSED_MARK_KEY,
-    TODO_ITEM_KEY,
-    extract_first_error_line,
-    parse_claim_mark,
-)
+from pytest_claims.markers import PARSED_MARK_KEY, TODO_ITEM_KEY, extract_first_error_line, parse_claim_mark
 from pytest_claims.models import CLAIM_MARKER, VALID_FORMATS, DeclaredStatus, OutputFormat
 
+_TODO_IN_CALL_KEY: pytest.StashKey[bool] = pytest.StashKey()
 _TODO_SUBTEST_FAIL_KEY: pytest.StashKey[str] = pytest.StashKey()
-_GUARD_PLUGINS: list[_AlwaysOnLifecyclePlugin] = []
-_ORIG_GETFIXTUREVALUE: list[Callable[[pytest.FixtureRequest, str], Any]] = []
 
 
 def _check_conflicting_lifecycle_marks(item: pytest.Item, status: DeclaredStatus) -> None:
@@ -39,31 +32,27 @@ def _clear_todo_subtest_xpass(item: pytest.Item, call: pytest.CallInfo[Any], rep
         report.longrepr = None
 
 
-def _parse_forbidden_fixtures(raw: object) -> frozenset[str]:
+def _split_ini_tokens(raw: object, *, option_name: str, expected: str) -> list[str]:
     if raw is None:
-        return frozenset()
+        return []
     if isinstance(raw, str):
-        tokens = [part.strip() for part in raw.replace(",", "\n").splitlines() if part.strip()]
-    elif isinstance(raw, Sequence):
-        tokens = [part.strip() for entry in raw for part in str(entry).replace(",", "\n").splitlines() if part.strip()]
-    else:
-        raise pytest.UsageError(
-            f"Invalid claims_forbid_fixtures configuration: {raw!r}; expected list of fixture names"
-        )
-    return frozenset(tokens)
+        return [part.strip() for part in raw.replace(",", "\n").splitlines() if part.strip()]
+    if isinstance(raw, Sequence):
+        return [part.strip() for entry in raw for part in str(entry).replace(",", "\n").splitlines() if part.strip()]
+    raise pytest.UsageError(f"Invalid {option_name} configuration: {raw!r}; expected {expected}")
+
+
+def _parse_forbidden_fixtures(raw: object) -> frozenset[str]:
+    return frozenset(_split_ini_tokens(raw, option_name="claims_forbid_fixtures", expected="list of fixture names"))
 
 
 def _parse_claims_formats(raw: object) -> tuple[OutputFormat, ...]:
     if raw is None:
         return ("json", "markdown")
-    if isinstance(raw, str):
-        tokens = [part.strip().lower() for part in raw.replace(",", "\n").splitlines() if part.strip()]
-    elif isinstance(raw, Sequence):
-        tokens = [str(part).strip().lower() for part in raw if str(part).strip()]
-    else:
-        raise pytest.UsageError(
-            f"Invalid claims_formats configuration: {raw!r}; expected list of 'markdown' and/or 'json'"
-        )
+    tokens = [
+        token.lower()
+        for token in _split_ini_tokens(raw, option_name="claims_formats", expected="list of 'markdown' and/or 'json'")
+    ]
     if not tokens:
         raise pytest.UsageError("claims_formats must include at least one format ('markdown' or 'json')")
     unknown = sorted({t for t in tokens if t not in VALID_FORMATS})
@@ -79,54 +68,14 @@ def _parse_claims_formats(raw: object) -> tuple[OutputFormat, ...]:
     return tuple(result)
 
 
-def _guarded_getfixturevalue(request: pytest.FixtureRequest, argname: str) -> Any:
-    req_config = getattr(request, "config", None)
-    for plugin in _GUARD_PLUGINS:
-        if plugin.config is req_config:
-            plugin.check_dynamic_fixture(request, argname)
-            break
-    return _ORIG_GETFIXTUREVALUE[0](request, argname)
-
-
 class _AlwaysOnLifecyclePlugin:
-    """Lightweight always-on plugin validating `@claim` placement, forbidden fixtures, and `todo`/`subtests`."""
+    """Lightweight always-on plugin validating `@claim` placement and `todo`/`subtests` semantics."""
 
-    def __init__(
-        self,
-        config: pytest.Config,
-        *,
-        forbid_fixtures: frozenset[str] = frozenset(),
-        claims_root: Path | None = None,
-    ) -> None:
+    def __init__(self, config: pytest.Config, *, claims_root: Path | None = None) -> None:
         self.config = config
         self.raw_rootpath = Path(config.rootpath)
-        self.forbid_fixtures = forbid_fixtures
         self._resolved_claims_root: Path | None = claims_root
         self._under_claims_root_cache: dict[Path, bool] = {}
-        self._active_claim_nodeid: str | None = None
-        self._fixture_setup_stack: list[pytest.FixtureDef[Any]] = []
-        self._tainted_fixtures: dict[object, str] = {}
-
-    def install_fixture_guard(self) -> None:
-        """Install a config-scoped `FixtureRequest.getfixturevalue` wrapper when forbidden fixtures exist."""
-        if not self.forbid_fixtures:
-            return
-        if self not in _GUARD_PLUGINS:
-            _GUARD_PLUGINS.append(self)
-        if not _ORIG_GETFIXTUREVALUE:
-            _ORIG_GETFIXTUREVALUE.append(pytest.FixtureRequest.getfixturevalue)
-            cast(Any, pytest.FixtureRequest).getfixturevalue = _guarded_getfixturevalue
-
-    def uninstall_fixture_guard(self) -> None:
-        """Remove this config's guard and restore `FixtureRequest.getfixturevalue` when safe."""
-        if self in _GUARD_PLUGINS:
-            _GUARD_PLUGINS.remove(self)
-        if (
-            not _GUARD_PLUGINS
-            and _ORIG_GETFIXTUREVALUE
-            and pytest.FixtureRequest.getfixturevalue is _guarded_getfixturevalue
-        ):
-            cast(Any, pytest.FixtureRequest).getfixturevalue = _ORIG_GETFIXTUREVALUE.pop()
 
     def _get_claims_root(self) -> tuple[str, Path]:
         raw_root_opt = self.config.getoption("--claims-root")
@@ -149,111 +98,6 @@ class _AlwaysOnLifecyclePlugin:
         self._under_claims_root_cache[path] = result
         return result
 
-    @staticmethod
-    def _abort_forbidden_fixture(nodeid: str, fixture_name: str) -> NoReturn:
-        pytest.exit(
-            f"Claim test {nodeid} uses forbidden fixture(s): {fixture_name}; "
-            "remove them or update claims_forbid_fixtures",
-            returncode=pytest.ExitCode.USAGE_ERROR,
-        )
-
-    def _get_all_defs(self, argname: str, node: object, fm: object) -> Sequence[object] | None:
-        name2defs = getattr(getattr(node, "_fixtureinfo", None), "name2fixturedefs", None)
-        if isinstance(name2defs, Mapping):
-            defs = name2defs.get(argname)
-            if isinstance(defs, Sequence) and not isinstance(defs, (str, bytes)) and defs:
-                return defs
-        getfixturedefs = getattr(fm, "getfixturedefs", None)
-        if callable(getfixturedefs):
-            extra_defs = getfixturedefs(argname, node)
-            if isinstance(extra_defs, Sequence) and not isinstance(extra_defs, (str, bytes)) and extra_defs:
-                return extra_defs
-        return None
-
-    def _lookup_dep(
-        self,
-        dep: str,
-        fdef: object,
-        node: object,
-        fm: object,
-        shadow_defs: Sequence[object] | None,
-    ) -> tuple[object, Sequence[object]] | None:
-        if dep == getattr(fdef, "argname", None):
-            all_defs = shadow_defs if shadow_defs is not None else self._get_all_defs(dep, node, fm)
-            if not all_defs:
-                return None
-            for idx, candidate in enumerate(all_defs):
-                if candidate is fdef:
-                    return (all_defs[idx - 1], all_defs[:idx]) if idx > 0 else None
-            return None
-        dep_defs = self._get_all_defs(dep, node, fm)
-        return (dep_defs[-1], dep_defs) if dep_defs else None
-
-    def _find_tainted_transitive(
-        self,
-        fdef: object,
-        node: object,
-        fm: object,
-        seen: set[object],
-        shadow_defs: Sequence[object] | None = None,
-    ) -> str | None:
-        if fdef in seen:
-            return None
-        seen.add(fdef)
-        argname = getattr(fdef, "argname", None)
-        if isinstance(argname, str) and argname in self.forbid_fixtures:
-            return argname
-        if (bad := self._tainted_fixtures.get(fdef)) is not None:
-            return bad
-        argnames = getattr(fdef, "argnames", ())
-        if isinstance(argnames, Sequence) and not isinstance(argnames, (str, bytes)):
-            for dep in argnames:
-                if not isinstance(dep, str):
-                    continue
-                if dep in self.forbid_fixtures:
-                    return dep
-                if (resolved := self._lookup_dep(dep, fdef, node, fm, shadow_defs)) is not None:
-                    dep_fdef, dep_shadow = resolved
-                    if (
-                        bad := self._find_tainted_transitive(dep_fdef, node, fm, seen, shadow_defs=dep_shadow)
-                    ) is not None:
-                        return bad
-        return None
-
-    def _resolve_tainted_name(self, request: pytest.FixtureRequest, argname: str) -> str | None:
-        if argname in self.forbid_fixtures:
-            return argname
-        node = getattr(request, "_pyfuncitem", None) or getattr(request, "node", None)
-        fm = getattr(request, "_fixturemanager", None)
-        all_defs = self._get_all_defs(argname, node, fm) if node is not None else None
-        if not all_defs:
-            return None
-        target_fdef, target_shadow = all_defs[-1], all_defs
-        if getattr(request, "fixturename", None) == argname:
-            top = self._fixture_setup_stack[-1] if self._fixture_setup_stack else None
-            current_fdef = top if getattr(top, "argname", None) == argname else getattr(request, "_fixturedef", None)
-            if current_fdef is not None:
-                resolved = self._lookup_dep(argname, current_fdef, node, fm, all_defs)
-                if resolved is None:
-                    return None
-                target_fdef, target_shadow = resolved
-            elif len(all_defs) > 1:
-                target_fdef, target_shadow = all_defs[-2], all_defs[:-1]
-        return self._find_tainted_transitive(target_fdef, node, fm, set(), shadow_defs=target_shadow)
-
-    def _taint_setup_stack(self, forbidden_name: str) -> None:
-        for fdef in self._fixture_setup_stack:
-            self._tainted_fixtures.setdefault(fdef, forbidden_name)
-
-    def check_dynamic_fixture(self, request: pytest.FixtureRequest, argname: str) -> None:
-        """Reject dynamic `getfixturevalue()` on claims and taint enclosing higher-scope fixtures on unit tests."""
-        bad_name = self._resolve_tainted_name(request, argname)
-        if bad_name is None:
-            return
-        if self._active_claim_nodeid is not None:
-            self._abort_forbidden_fixture(self._active_claim_nodeid, bad_name)
-        self._taint_setup_stack(bad_name)
-
     @pytest.hookimpl(tryfirst=True)
     def pytest_collection_modifyitems(
         self,
@@ -261,17 +105,9 @@ class _AlwaysOnLifecyclePlugin:
         config: pytest.Config,
         items: list[pytest.Item],
     ) -> None:
-        """Enforce placement and forbidden-fixture guards and apply `todo`/`skipped` markers."""
+        """Enforce placement guards and apply `todo`/`skipped` markers."""
         del session, config
         for item in items:
-            if self.forbid_fixtures and self._is_under_claims_root(item.path):
-                forbidden = sorted(set(getattr(item, "fixturenames", ())) & self.forbid_fixtures)
-                if forbidden:
-                    joined = ", ".join(forbidden)
-                    raise pytest.UsageError(
-                        f"Claim test {item.nodeid} uses forbidden fixture(s): {joined}; "
-                        "remove them or update claims_forbid_fixtures"
-                    )
             parsed = parse_claim_mark(item)
             item.stash[PARSED_MARK_KEY] = parsed
             if not parsed.has_mark:
@@ -289,81 +125,23 @@ class _AlwaysOnLifecyclePlugin:
             elif parsed.status == "skipped":
                 item.add_marker(pytest.mark.skip(reason=parsed.reason or "skipped"))
 
-    @pytest.hookimpl(hookwrapper=True)
-    def pytest_runtest_protocol(
-        self,
-        item: pytest.Item,
-        nextitem: pytest.Item | None,
-    ) -> Generator[None, Any]:
-        """Track the active claim node ID across setup, call, subtests, and teardown."""
-        del nextitem
-        if not self.forbid_fixtures or not self._is_under_claims_root(item.path):
-            yield
-            return
-        fixtureinfo = getattr(item, "_fixtureinfo", None)
-        name2defs = getattr(fixtureinfo, "name2fixturedefs", None)
-        fm = getattr(getattr(item, "session", None), "_fixturemanager", None)
-        if isinstance(name2defs, Mapping):
-            seen: set[object] = set()
-            for defs in name2defs.values():
-                if not isinstance(defs, Sequence) or isinstance(defs, (str, bytes)) or not defs:
-                    continue
-                if (bad := self._find_tainted_transitive(defs[-1], item, fm, seen, shadow_defs=defs)) is not None:
-                    self._abort_forbidden_fixture(item.nodeid, bad)
-        prev = self._active_claim_nodeid
-        self._active_claim_nodeid = item.nodeid
-        try:
-            yield
-        finally:
-            self._active_claim_nodeid = prev
-
-    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
-    def pytest_fixture_setup(
-        self,
-        fixturedef: pytest.FixtureDef[Any],
-        request: pytest.FixtureRequest,
-    ) -> Generator[None, Any]:
-        """Reject forbidden or tainted fixtures on claims and propagate taint across higher-scope setups."""
-        if not self.forbid_fixtures:
-            yield
-            return
-        nodeid = self._active_claim_nodeid
-        if nodeid is None:
-            req_path = getattr(request, "path", None)
-            if isinstance(req_path, Path) and self._is_under_claims_root(req_path):
-                nodeid = str(getattr(request.node, "nodeid", req_path))
-        target_node = getattr(request, "_pyfuncitem", None) or request.node
-        fm = getattr(request, "_fixturemanager", None)
-        shadow = self._get_all_defs(fixturedef.argname, target_node, fm)
-        bad_name = self._find_tainted_transitive(fixturedef, target_node, fm, set(), shadow_defs=shadow)
-        if bad_name is not None:
-            if nodeid is not None:
-                self._abort_forbidden_fixture(nodeid, bad_name)
-            self._tainted_fixtures.setdefault(fixturedef, bad_name)
-            self._taint_setup_stack(bad_name)
-        self._fixture_setup_stack.append(fixturedef)
-        try:
-            yield
-        finally:
-            self._fixture_setup_stack.pop()
-
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, Any]:
-        """Own `IN_CALL_KEY` bracketing and promote failed `todo` subtests unconditionally."""
-        if TODO_ITEM_KEY not in item.stash and not self.config.pluginmanager.has_plugin("pytest-claims-reporter"):
+        """Promote failed `todo` subtests unconditionally without coupling to the reporter."""
+        if TODO_ITEM_KEY not in item.stash:
             yield
             return
         if _TODO_SUBTEST_FAIL_KEY in item.stash:
             del item.stash[_TODO_SUBTEST_FAIL_KEY]
-        item.stash[IN_CALL_KEY] = True
+        item.stash[_TODO_IN_CALL_KEY] = True
         try:
             outcome = yield
         finally:
-            item.stash[IN_CALL_KEY] = False
+            item.stash[_TODO_IN_CALL_KEY] = False
             subtest_fail = item.stash.get(_TODO_SUBTEST_FAIL_KEY, None)
             if _TODO_SUBTEST_FAIL_KEY in item.stash:
                 del item.stash[_TODO_SUBTEST_FAIL_KEY]
-        if TODO_ITEM_KEY in item.stash and outcome.excinfo is None and subtest_fail is not None:
+        if outcome.excinfo is None and subtest_fail is not None:
             outcome.force_exception(AssertionError(subtest_fail))
 
     # tryfirst=True ensures post-yield runs after `_pytest.skipping.pytest_runtest_makereport`.
@@ -371,21 +149,16 @@ class _AlwaysOnLifecyclePlugin:
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo[Any]) -> Generator[None, Any]:
         """Clear strict xpass on passing `todo` subtests and latch the first failing subtest reason."""
         outcome = yield
-        if call.when != "call" or not item.stash.get(IN_CALL_KEY, False):
+        if call.when != "call" or not item.stash.get(_TODO_IN_CALL_KEY, False):
             return
         report = cast(pytest.TestReport, outcome.get_result())
         _clear_todo_subtest_xpass(item, call, report)
-        if TODO_ITEM_KEY not in item.stash or call.excinfo is None:
+        if call.excinfo is None:
             return
         if call.excinfo.errisinstance(pytest.skip.Exception) or call.excinfo.errisinstance(pytest.xfail.Exception):
             return
         if _TODO_SUBTEST_FAIL_KEY not in item.stash:
             item.stash[_TODO_SUBTEST_FAIL_KEY] = extract_first_error_line(report, call) or "subtest failed"
-
-    def pytest_unconfigure(self, config: pytest.Config) -> None:
-        """Restore `FixtureRequest.getfixturevalue` when this session tears down."""
-        del config
-        self.uninstall_fixture_guard()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -481,7 +254,7 @@ def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, bool, bool]:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Register the claim marker unconditionally and register reporting hooks only when enabled."""
+    """Register the claim marker unconditionally and register optional plugins only when enabled."""
     config.addinivalue_line(
         "markers",
         f"{CLAIM_MARKER}(title=None, *, id=None, status='implemented', reason=None, tags=()): mark a claim test.",
@@ -509,9 +282,17 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(str(exc)) from exc
 
     if not config.pluginmanager.has_plugin("pytest-claims-lifecycle"):
-        lifecycle = _AlwaysOnLifecyclePlugin(config, forbid_fixtures=forbid_fixtures, claims_root=claims_root)
-        lifecycle.install_fixture_guard()
+        lifecycle = _AlwaysOnLifecyclePlugin(config, claims_root=claims_root)
         config.pluginmanager.register(lifecycle, name="pytest-claims-lifecycle")
+
+    if forbid_fixtures and not config.pluginmanager.has_plugin("pytest-claims-fixture-guard"):
+        from pytest_claims.fixture_guard import (  # noqa: PLC0415 # avoid loading guard unless configured
+            FixtureGuardPlugin,
+        )
+
+        guard = FixtureGuardPlugin(config, forbid_fixtures=forbid_fixtures, claims_root=claims_root)
+        guard.install_fixture_guard()
+        config.pluginmanager.register(guard, name="pytest-claims-fixture-guard")
 
     if (
         enabled

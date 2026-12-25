@@ -12,7 +12,6 @@ from pytest_claims.models import (
     CaseRecord,
     ClaimRecord,
     ClaimStatus,
-    ClaimWireMeta,
     IndexReport,
     ModuleReport,
     ModuleSummary,
@@ -24,6 +23,7 @@ from pytest_claims.models import (
     TagSummary,
     worst_status,
 )
+from pytest_claims.wire import ClaimWireMeta
 
 MAX_CASES_PER_CLAIM = 100
 
@@ -139,10 +139,10 @@ def _build_claim_record(
     return meta.slug, meta.module_title, meta.module_description, claim_record
 
 
-def _collect_open_items(modules: Sequence[ModuleReport]) -> tuple[OpenItem, ...]:
+def _collect_open_items(modules: Sequence[ModuleReport], *, include_markdown: bool) -> tuple[OpenItem, ...]:
     open_items: list[OpenItem] = []
     for mod in modules:
-        anchors = compute_module_claim_anchors(mod)
+        anchors = compute_module_claim_anchors(mod) if include_markdown else {}
         for claim in mod.claims:
             if claim.status not in ("broken", "todo"):
                 continue
@@ -187,7 +187,7 @@ def _build_index_report(modules: Sequence[ModuleReport], *, formats: tuple[Outpu
             )
             for m in modules
         ),
-        open_items=_collect_open_items(modules),
+        open_items=_collect_open_items(modules, include_markdown=("markdown" in formats)),
         tags=_collect_tag_summaries(modules),
         formats=formats,
     )

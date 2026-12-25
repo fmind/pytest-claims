@@ -732,3 +732,95 @@ def test_version_guard() -> None:
         assert "Remove generated files" in out, out
         assert "outdated: json/index.json" not in out, out
         assert snapshot_tree(pytester.path / "claims") == before
+
+
+def test_claims_formats_comma_separated_override(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_comma.py",
+        '''"""Comma Formats"""
+
+from pytest_claims import claim
+
+
+@claim(id="FMT-COMMA")
+def test_comma_override() -> None:
+    """Supports comma-separated -o claims_formats overrides."""
+    assert True
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims", "-o", "claims_formats=markdown,json")
+    res.assert_outcomes(passed=1)
+    assert (pytester.path / "claims" / "README.md").exists()
+    assert (pytester.path / "claims" / "json" / "index.json").exists()
+
+
+def test_heading_underscores_stars_and_tildes_keep_valid_anchors(pytester: pytest.Pytester) -> None:
+    import shutil
+    import subprocess
+
+    write_file(
+        pytester.path,
+        "tests/claims/test_anchors.py",
+        '''"""Anchor Safety"""
+
+from pytest_claims import claim
+
+
+@claim("Supports __init__ and _private_ with user_id, *args, and ~tilde~", status="todo", reason="check anchor")
+def test_anchor_escaping() -> None:
+    """Underscore, star, and tilde headings stay valid."""
+    raise NotImplementedError
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims", "--claims-draft")
+    assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
+    md = (pytester.path / "claims" / "anchors.md").read_text(encoding="utf-8")
+    assert r"Supports \_\_init\_\_ and \_private\_ with user_id, \*args, and \~tilde\~" in md
+    assert_dprint_clean(pytester.path)
+    if lychee := shutil.which("lychee"):
+        proc = subprocess.run(
+            [lychee, "--offline", "--include-fragments", "--no-progress", "--extensions", "md", "claims"],
+            cwd=pytester.path,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_json_only_preview_preserves_open_item_anchors(pytester: pytest.Pytester) -> None:
+    write_file(pytester.path, "pyproject.toml", '[tool.pytest]\nclaims_formats = ["json"]\n')
+    write_file(
+        pytester.path,
+        "tests/claims/test_one.py",
+        '''"""Module One"""
+
+from pytest_claims import claim
+
+
+@claim(id="ONE-1")
+def test_one() -> None:
+    """First active claim."""
+    assert True
+''',
+    )
+    write_file(
+        pytester.path,
+        "tests/claims/test_two.py",
+        '''"""Module Two"""
+
+from pytest_claims import claim
+
+
+@claim(id="TWO-1", status="todo", reason="pending")
+def test_two() -> None:
+    """Second planned claim."""
+    raise NotImplementedError
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims-preview")
+    assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
+    assert "(two.md#two-1-second-planned-claim)" in res.stdout.str()

@@ -16,6 +16,8 @@ NARROWING_OPTION_NAMES: tuple[str, ...] = (
     "deselect",
     "ignore_glob",
     "collectonly",
+    "setuponly",
+    "setupplan",
 )
 PREVIEW_ABORT_EXIT_CODES: tuple[pytest.ExitCode, ...] = (
     pytest.ExitCode.INTERRUPTED,

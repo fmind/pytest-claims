@@ -1,42 +1,23 @@
-"""Worker-side collector, metadata extraction, and phase classification for `pytest-claims`."""
+"""Worker-side metadata extraction and phase classification for `pytest-claims`."""
 
 from __future__ import annotations
 
 import inspect
-import json
 import os
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from pytest_claims.api import MAX_RECORDS_PER_CASE, MAX_STEP_DEPTH, MAX_STEPS_PER_CASE
+from pytest_claims.collector import CallCollector
 from pytest_claims.markers import ParsedMark, extract_first_error_line
-from pytest_claims.models import (
-    STATUS_SEVERITY,
-    ClaimStatus,
-    ClaimWireMeta,
-    DeclaredStatus,
-    JsonValue,
-    RecordEntry,
-    SourceLocation,
-    StepRecord,
-    StepStatus,
-    worst_status,
-)
-from pytest_claims.redaction import harvest_secrets, sanitize_single_line, should_mask_entry
-from pytest_claims.sanitize import (
-    normalize_parametrize_value,
-    normalize_record_value,
-    scrub_json_value,
-)
+from pytest_claims.models import STATUS_SEVERITY, ClaimStatus, JsonValue, SourceLocation, worst_status
+from pytest_claims.redaction import sanitize_single_line, should_mask_entry
+from pytest_claims.sanitize import normalize_parametrize_value, scrub_json_value
 from pytest_claims.text import (
     MAX_RAW_CAPTURE_LEN,
-    TRUNCATION_MARKER,
     PathScrubber,
     derive_claim_id,
     derive_module_slug,
@@ -45,195 +26,33 @@ from pytest_claims.text import (
     sanitize_heading_text,
     split_pep257_docstring,
 )
+from pytest_claims.wire import ClaimWireMeta
 
-type _PendingRecord = tuple[str, str | None, JsonValue]
-
-
-@dataclass(slots=True)
-class _MutableStep:
-    raw_title: str
-    owner: CallCollector
-    status: StepStatus = "passed"
-    children: list[_MutableStep] = field(default_factory=list)
-
-    def freeze(self, secret_values: set[str], scrubber: PathScrubber) -> StepRecord | None:
-        clean_title = sanitize_single_line(self.raw_title, scrubber, secret_values=secret_values)
-        frozen_children = tuple(
-            child_rec for child in self.children if (child_rec := child.freeze(secret_values, scrubber)) is not None
-        )
-        if not clean_title and not frozen_children:
-            return None
-        return StepRecord(title=clean_title or "(unnamed step)", status=self.status, children=frozen_children)
-
-
-_STEP_STACK: ContextVar[tuple[_MutableStep, ...]] = ContextVar("pytest_claims_step_stack", default=())
-
-
-class CallCollector:
-    """Per-test execution collector bound during `pytest_runtest_call`."""
-
-    def __init__(self, scrubber: PathScrubber, initial_secrets: set[str] | None = None) -> None:
-        """Create a collector bound to a single test call and its scrubber."""
-        self.scrubber = scrubber
-        self.top_steps: list[_MutableStep] = []
-        self.step_count = 0
-        self.steps_truncated = False
-        self._pending_records: list[_PendingRecord] = []
-        self.records_truncated = False
-        self.secret_values: set[str] = set(initial_secrets) if initial_secrets else set()
-        self.subtest_outcomes: list[tuple[ClaimStatus, str | None]] = []
-
-    def add_subtest_outcome(self, status: ClaimStatus, raw_reason: str | None) -> None:
-        """Buffer a mid-call pytest 9 subtest outcome for deferred scrubbing at call end."""
-        self.subtest_outcomes.append((status, raw_reason))
-
-    def add_record_text(self, value: object) -> None:
-        """Record a positional note eagerly with unconditional secret harvesting and deferred scrubbing."""
-        harvest_secrets(value, self.secret_values)
-        if self.records_truncated:
-            return
-        if len(self._pending_records) >= MAX_RECORDS_PER_CASE:
-            self._pending_records.append(("text_str", None, TRUNCATION_MARKER))
-            self.records_truncated = True
-            return
-        if isinstance(value, str):
-            raw_bounded = value[:MAX_RAW_CAPTURE_LEN]
-            if not raw_bounded.strip():
-                return
-            self._pending_records.append(("text_str", None, raw_bounded))
-            return
-        norm = normalize_record_value(value, self.scrubber, secret_sink=self.secret_values, max_len=MAX_RAW_CAPTURE_LEN)
-        if isinstance(norm, str):
-            if norm:
-                self._pending_records.append(("text_str", None, norm[:MAX_RAW_CAPTURE_LEN]))
-            return
-        self._pending_records.append(("text_json", None, norm))
-
-    def add_record_kw(self, key: str, value: object) -> None:
-        """Record a keyword fact eagerly with unconditional secret harvesting and sensitive-key masking."""
-        harvest_secrets(value, self.secret_values, key=key)
-        if self.records_truncated:
-            return
-        if len(self._pending_records) >= MAX_RECORDS_PER_CASE:
-            self._pending_records.append(("text_str", None, TRUNCATION_MARKER))
-            self.records_truncated = True
-            return
-        clean_key = sanitize_single_line(key, self.scrubber, max_len=MAX_RAW_CAPTURE_LEN)
-        if not clean_key:
-            return
-        force_mask = should_mask_entry(key, value)
-        norm = normalize_record_value(
-            value, self.scrubber, force_mask=force_mask, secret_sink=self.secret_values, max_len=MAX_RAW_CAPTURE_LEN
-        )
-        self._pending_records.append(("kw", clean_key, norm))
-
-    @contextmanager
-    def enter_step(self, title: str) -> Generator[None]:
-        """Track a nested execution step bounded by `MAX_STEPS_PER_CASE` and `MAX_STEP_DEPTH`."""
-        stack = _STEP_STACK.get()
-        if stack and stack[-1].owner is not self:
-            stack = ()
-        if self.step_count >= MAX_STEPS_PER_CASE:
-            self.steps_truncated = True
-            yield
-            return
-        if len(stack) >= MAX_STEP_DEPTH:
-            yield
-            return
-
-        node = _MutableStep(raw_title=title[:MAX_RAW_CAPTURE_LEN], owner=self)
-        self.step_count += 1
-        if stack:
-            stack[-1].children.append(node)
-        else:
-            self.top_steps.append(node)
-
-        token = _STEP_STACK.set((*stack, node))
-        try:
-            yield
-        except pytest.skip.Exception:
-            node.status = "skipped"
-            raise
-        except BaseException:
-            node.status = "failed"
-            raise
-        finally:
-            _STEP_STACK.reset(token)
-
-    def freeze_steps(self) -> tuple[StepRecord, ...]:
-        """Freeze steps with final transient secret scrubbing before truncation."""
-        frozen = [rec for node in self.top_steps if (rec := node.freeze(self.secret_values, self.scrubber)) is not None]
-        if self.steps_truncated:
-            frozen.append(StepRecord(title=TRUNCATION_MARKER, status="passed"))
-        return tuple(frozen)
-
-    def freeze_records(self) -> tuple[RecordEntry, ...]:
-        """Freeze records while scrubbing transient secrets across notes, structured values, and top-level keys."""
-        frozen: list[RecordEntry] = []
-        for kind, raw_key, raw_val in self._pending_records:
-            if kind == "text_str":
-                clean = sanitize_single_line(str(raw_val), self.scrubber, secret_values=self.secret_values)
-                if clean:
-                    frozen.append(RecordEntry(text=clean))
-            elif kind == "text_json":
-                scrubbed = scrub_json_value(raw_val, self.secret_values, self.scrubber, max_len=MAX_RAW_CAPTURE_LEN)
-                encoded = json.dumps(scrubbed, sort_keys=True, allow_nan=False, ensure_ascii=False)
-                clean = sanitize_single_line(encoded, self.scrubber, secret_values=self.secret_values)
-                if clean:
-                    frozen.append(RecordEntry(text=clean))
-            elif raw_key is not None:
-                clean_key = sanitize_single_line(raw_key, self.scrubber, max_len=128, secret_values=self.secret_values)
-                if not clean_key:
-                    continue
-                scrubbed_val = scrub_json_value(raw_val, self.secret_values, self.scrubber)
-                frozen.append(RecordEntry(key=clean_key, value=scrubbed_val))
-        return tuple(frozen)
+__all__ = [
+    "CallCollector",
+    "CollectionState",
+    "ParsedClaimMeta",
+    "PhaseContext",
+    "build_claim_meta",
+    "classify_phase",
+    "classify_subtest_raw",
+    "extract_cached_tmp_path",
+    "is_hypothesis_item",
+]
 
 
 @dataclass(frozen=True, slots=True)
 class ParsedClaimMeta:
     """Validated per-item claim metadata ready for worker execution and serialization."""
 
-    slug: str
-    module_title: str
-    module_description: str
-    section: str | None
-    section_description: str
-    claim_id: str
-    id_explicit: bool
-    title: str
-    summary: str
-    declared_status: DeclaredStatus
-    base_declared_status: DeclaredStatus
+    wire: ClaimWireMeta
     declared_reason: str | None
-    tags: tuple[str, ...]
-    source: SourceLocation | None
-    qualname: str
-    is_parametrized: bool
     is_hypothesis: bool
-    params: tuple[tuple[str, JsonValue], ...]
     param_secrets: frozenset[str]
 
     def to_wire_meta(self, *, scrubbed_params: tuple[tuple[str, JsonValue], ...] | None = None) -> ClaimWireMeta:
         """Build the typed wire metadata envelope ready for `user_properties`."""
-        return ClaimWireMeta(
-            base_declared_status=self.base_declared_status,
-            claim_id=self.claim_id,
-            declared_status=self.declared_status,
-            id_explicit=self.id_explicit,
-            is_parametrized=self.is_parametrized,
-            module_description=self.module_description,
-            module_title=self.module_title,
-            params=self.params if scrubbed_params is None else scrubbed_params,
-            qualname=self.qualname,
-            section=self.section,
-            section_description=self.section_description,
-            slug=self.slug,
-            source=self.source,
-            summary=self.summary,
-            tags=self.tags,
-            title=self.title,
-        )
+        return replace(self.wire, params=scrubbed_params) if scrubbed_params is not None else self.wire
 
 
 @dataclass(slots=True)
@@ -257,6 +76,7 @@ class PhaseContext:
     scrubber: PathScrubber
     secrets: set[str]
     subtest_outcomes: Sequence[tuple[ClaimStatus, str | None]] = ()
+    pre_augmented: bool = False
 
 
 def _get_module_heading(item: pytest.Item, scrubber: PathScrubber) -> tuple[str, str]:
@@ -423,25 +243,28 @@ def build_claim_meta(item: pytest.Item, parsed: ParsedMark, state: CollectionSta
         cleaned for tag in parsed.tags if (cleaned := sanitize_single_line(tag, state.scrubber, max_len=64))
     )
     clean_reason = sanitize_single_line(parsed.reason, state.scrubber) if parsed.reason is not None else None
-    return ParsedClaimMeta(
-        slug=slug,
-        module_title=mod_title,
+    wire = ClaimWireMeta(
+        base_declared_status=parsed.base_status,
+        claim_id=claim_id,
+        declared_status=parsed.status,
+        id_explicit=parsed.claim_id is not None,
+        is_parametrized=is_parametrized,
         module_description=mod_desc,
+        module_title=mod_title,
+        params=params,
+        qualname=qualname,
         section=section,
         section_description=section_desc,
-        claim_id=claim_id,
-        id_explicit=parsed.claim_id is not None,
-        title=title,
-        summary=summary,
-        declared_status=parsed.status,
-        base_declared_status=parsed.base_status,
-        declared_reason=clean_reason,
-        tags=clean_tags,
+        slug=slug,
         source=source,
-        qualname=qualname,
-        is_parametrized=is_parametrized,
+        summary=summary,
+        tags=clean_tags,
+        title=title,
+    )
+    return ParsedClaimMeta(
+        wire=wire,
+        declared_reason=clean_reason,
         is_hypothesis=is_hypothesis_item(item),
-        params=params,
         param_secrets=param_secrets,
     )
 
@@ -453,7 +276,12 @@ def _extract_xfail_message(call: pytest.CallInfo[Any]) -> str:
     return raw.splitlines()[0].strip() if raw else ""
 
 
-def classify_subtest_raw(report: pytest.TestReport, call: pytest.CallInfo[Any]) -> tuple[ClaimStatus, str | None]:
+def classify_subtest_raw(
+    report: pytest.TestReport,
+    call: pytest.CallInfo[Any],
+    *,
+    is_todo: bool = False,
+) -> tuple[ClaimStatus, str | None]:
     """Classify a mid-call pytest 9 subtest report without premature secret truncation."""
     if call.excinfo is None:
         return "implemented", None
@@ -462,7 +290,15 @@ def classify_subtest_raw(report: pytest.TestReport, call: pytest.CallInfo[Any]) 
     if call.excinfo.errisinstance(pytest.xfail.Exception):
         raw_msg = _extract_xfail_message(call)
         return "skipped", f"xfail: {raw_msg}" if raw_msg else "xfail"
+    wasxfail = getattr(report, "wasxfail", None)
+    if not is_todo and report.skipped and wasxfail is not None:
+        xfail_msg = str(wasxfail).removeprefix("reason: ").strip()
+        return "skipped", f"xfail: {xfail_msg}" if xfail_msg else "xfail"
     return "broken", extract_first_error_line(report, call) or "subtest failed"
+
+
+def _scrub_reason(raw_reason: str, ctx: PhaseContext) -> str:
+    return sanitize_single_line(raw_reason, ctx.scrubber, secret_values=ctx.secrets, pre_augmented=ctx.pre_augmented)
 
 
 def _classify_non_call(
@@ -474,15 +310,15 @@ def _classify_non_call(
         return "implemented", None
     if call.excinfo.errisinstance(pytest.skip.Exception):
         raw_reason = extract_first_error_line(report, call) or ctx.meta.declared_reason or "skipped"
-        return "skipped", sanitize_single_line(raw_reason, ctx.scrubber, secret_values=ctx.secrets)
+        return "skipped", _scrub_reason(raw_reason, ctx)
     if call.excinfo.errisinstance(pytest.xfail.Exception) and call.when == "setup":
         raw_msg = _extract_xfail_message(call) or ctx.meta.declared_reason or ""
-        if ctx.meta.declared_status == "todo":
-            return "todo", sanitize_single_line(raw_msg or "todo", ctx.scrubber, secret_values=ctx.secrets)
+        if ctx.meta.wire.declared_status == "todo":
+            return "todo", _scrub_reason(raw_msg or "todo", ctx)
         reason = f"xfail: {raw_msg}" if raw_msg else "xfail"
-        return "skipped", sanitize_single_line(reason, ctx.scrubber, secret_values=ctx.secrets)
+        return "skipped", _scrub_reason(reason, ctx)
     raw_reason = extract_first_error_line(report, call) or f"{call.when} failed"
-    return "broken", sanitize_single_line(raw_reason, ctx.scrubber, secret_values=ctx.secrets)
+    return "broken", _scrub_reason(raw_reason, ctx)
 
 
 def _classify_todo_call(
@@ -495,11 +331,11 @@ def _classify_todo_call(
         return "broken", "todo claim unexpectedly passed; remove status='todo'"
     if call.excinfo is not None and call.excinfo.errisinstance(pytest.skip.Exception):
         raw_reason = extract_first_error_line(report, call) or "skipped"
-        return "skipped", sanitize_single_line(raw_reason, ctx.scrubber, secret_values=ctx.secrets)
+        return "skipped", _scrub_reason(raw_reason, ctx)
     wasxfail = getattr(report, "wasxfail", None)
     xfail_note = str(wasxfail).removeprefix("reason: ").strip() if wasxfail is not None else ""
     raw_reason = ctx.meta.declared_reason or xfail_note or "todo"
-    return "todo", sanitize_single_line(raw_reason, ctx.scrubber, secret_values=ctx.secrets)
+    return "todo", _scrub_reason(raw_reason, ctx)
 
 
 def classify_phase(
@@ -510,7 +346,7 @@ def classify_phase(
     """Classify a single setup, call, or teardown report into `(status, scrubbed_reason)`."""
     if call.when != "call":
         return _classify_non_call(report, call, ctx)
-    if ctx.meta.declared_status == "todo":
+    if ctx.meta.wire.declared_status == "todo":
         return _classify_todo_call(report, call, ctx)
 
     wasxfail = getattr(report, "wasxfail", None)
@@ -521,11 +357,11 @@ def classify_phase(
         else:
             raw_reason = extract_first_error_line(report, call) or ctx.meta.declared_reason or "skipped"
         phase_status: ClaimStatus = "skipped"
-        phase_reason: str | None = sanitize_single_line(raw_reason, ctx.scrubber, secret_values=ctx.secrets)
+        phase_reason: str | None = _scrub_reason(raw_reason, ctx)
     elif report.failed:
         raw_reason = extract_first_error_line(report, call) or "claim failed"
         phase_status = "broken"
-        phase_reason = sanitize_single_line(raw_reason, ctx.scrubber, secret_values=ctx.secrets)
+        phase_reason = _scrub_reason(raw_reason, ctx)
     else:
         phase_status = "implemented"
         phase_reason = None
@@ -535,7 +371,5 @@ def classify_phase(
         if STATUS_SEVERITY[worst] > STATUS_SEVERITY[phase_status]:
             phase_status = worst
             chosen_raw = next((r for st, r in ctx.subtest_outcomes if st == worst and r), None)
-            phase_reason = (
-                sanitize_single_line(chosen_raw, ctx.scrubber, secret_values=ctx.secrets) if chosen_raw else None
-            )
+            phase_reason = _scrub_reason(chosen_raw, ctx) if chosen_raw else None
     return phase_status, phase_reason

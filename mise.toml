@@ -64,11 +64,11 @@ run = [
 [tasks.claims]
 description = "Run claim tests and regenerate claims/"
 env.TZ = "UTC"
-run = "{{vars.uv}} pytest tests/claims -n auto --dist loadscope --claims"
+run = "{{vars.uv}} pytest tests/claims -n auto --dist worksteal --claims"
 
 [tasks.clean]
 description = "Remove build artifacts and caches"
-run = "rm -rf .cache .hypothesis .pytest_cache .ruff_cache .ty_cache build dist"
+run = "rm -rf .cache .coverage* .hypothesis .mypy_cache .pytest_cache .ruff_cache .ty_cache build dist"
 
 [tasks.format]
 description = "Format Python sources, docs, and config files"
@@ -89,7 +89,7 @@ run = [
 [tasks.test]
 description = "Run the full offline test suite and verify claims/ matches without writing"
 env.TZ = "UTC"
-run = "{{vars.uv}} pytest -n auto --dist loadscope --claims-check"
+run = "{{vars.uv}} pytest -n auto --dist worksteal --claims-check"
 
 [tasks.upgrade]
 description = "Upgrade Python deps, mise pins, GitHub Actions SHAs, and dprint plugins"

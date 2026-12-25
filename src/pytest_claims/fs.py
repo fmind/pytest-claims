@@ -10,14 +10,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
-from pytest_claims.text import safe_home
-
 SUPPORTS_DIR_FD: bool = (
     os.name != "nt"
     and hasattr(os, "O_DIRECTORY")
     and hasattr(os, "O_NOFOLLOW")
-    and all(fn in os.supports_dir_fd for fn in (os.open, os.stat, os.unlink, os.mkdir, os.rmdir))
+    and all(fn in os.supports_dir_fd for fn in (os.open, os.stat, os.unlink, os.mkdir, os.rmdir, os.rename))
 )
+
+
+def safe_home() -> Path | None:
+    """Return the current user's home directory, or `None` when unavailable."""
+    try:
+        return Path.home()
+    except RuntimeError:
+        return None
 
 
 def is_safe_leaf(name: str) -> bool:
@@ -39,7 +45,7 @@ class DirHandle:
     def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *exc_info: object) -> None:
+    def __exit__(self, *_exc_info: object) -> None:
         self.close()
 
     def close(self) -> None:
@@ -105,16 +111,25 @@ class DirHandle:
             raise RuntimeError(f"Refusing to traverse symlink or non-directory path: {sub_path}")
         return DirHandle(path=sub_path, fd=None)
 
+    def _precheck_non_nofollow(self, target: Path) -> tuple[bool, os.stat_result | None]:
+        if self.fd is not None or hasattr(os, "O_NOFOLLOW"):
+            return True, None
+        try:
+            pre_st = os.lstat(target)
+        except FileNotFoundError:
+            return False, None
+        if _is_link_or_junction(target, pre_st) or not stat.S_ISREG(pre_st.st_mode):
+            raise RuntimeError(f"Refusing to read non-regular or symlinked {target}")
+        return True, pre_st
+
     def read_regular_bytes(self, name: str, *, max_bytes: int) -> tuple[bool, bytes | None]:
         """Read a regular non-symlink file up to `max_bytes`. Returns `(exists, data_or_none_if_oversized)`."""
+        if not is_safe_leaf(name):
+            raise ValueError(f"Unsafe target filename: {name!r}")
         target = self.path / name
-        if self.fd is None and not hasattr(os, "O_NOFOLLOW"):
-            try:
-                pre_st = os.lstat(target)
-            except FileNotFoundError:
-                return False, None
-            if _is_link_or_junction(target, pre_st) or not stat.S_ISREG(pre_st.st_mode):
-                raise RuntimeError(f"Refusing to read non-regular or symlinked {target}")
+        exists, pre_st = self._precheck_non_nofollow(target)
+        if not exists:
+            return False, None
 
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         try:
@@ -128,6 +143,8 @@ class DirHandle:
             st = os.fstat(handle.fileno())
             if not stat.S_ISREG(st.st_mode):
                 raise RuntimeError(f"Refusing to read non-regular file {target}")
+            if pre_st is not None and pre_st.st_ino != 0 and (st.st_dev, st.st_ino) != (pre_st.st_dev, pre_st.st_ino):
+                raise RuntimeError(f"Refusing to read swapped or symlinked {target}")
             if st.st_size > max_bytes:
                 return True, None
             raw_bytes = handle.read(max_bytes + 1)
@@ -186,6 +203,8 @@ class DirHandle:
 
     def rmdir_if_empty(self, name: str) -> None:
         """Remove direct child directory `name` if it is empty and not a symlink or junction."""
+        if not is_safe_leaf(name):
+            raise ValueError(f"Unsafe subdirectory component: {name!r}")
         target = self.path / name
         try:
             st = self.lstat(name)

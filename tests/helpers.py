@@ -39,7 +39,7 @@ def assert_dprint_clean(project_dir: Path) -> None:
     dprint_env = os.environ.copy()
     dprint_env.setdefault("DPRINT_CACHE_DIR", str(Path.home() / ".cache" / "dprint"))
     proc = subprocess.run(
-        ["dprint", "check", "claims"],
+        ["dprint", "check", "--incremental=false", "claims"],
         cwd=project_dir,
         env=dprint_env,
         stdin=subprocess.DEVNULL,

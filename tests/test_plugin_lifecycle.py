@@ -183,6 +183,13 @@ def test_pending_feature() -> None:
     res_no_draft = pytester.runpytest("tests/claims", "--claims")
     assert res_no_draft.ret == pytest.ExitCode.TESTS_FAILED
     assert "zero implemented claims" in res_no_draft.stdout.str()
+    assert "wrote " not in res_no_draft.stdout.str()
+    assert not (pytester.path / "claims").exists()
+
+    res_check_no_draft = pytester.runpytest("tests/claims", "--claims-check")
+    assert res_check_no_draft.ret == pytest.ExitCode.TESTS_FAILED
+    assert "zero implemented claims" in res_check_no_draft.stdout.str()
+    assert "verified " not in res_check_no_draft.stdout.str()
 
     res_draft = pytester.runpytest("tests/claims", "--claims", "--claims-draft")
     assert res_draft.ret == pytest.ExitCode.OK
@@ -333,7 +340,8 @@ def test_param_tags_preserve_base_status(tier: str) -> None:
     raise AssertionError(f"should stay skipped: {tier}")
 ''',
     )
-    res = pytester.runpytest("tests/claims", "--claims")
+    res = pytester.runpytest("tests/claims", "--claims", "--claims-draft")
+    assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
     res.assert_outcomes(passed=1, xfailed=1, skipped=1)
     data = json.loads((pytester.path / "claims" / "json" / "param-marks.json").read_text(encoding="utf-8"))
     index_data = json.loads((pytester.path / "claims" / "json" / "index.json").read_text(encoding="utf-8"))
@@ -988,3 +996,32 @@ def test_passes_on_real_rerun(echo: str) -> None:
     rec_map = {r["key"]: r["value"] for r in case["records"] if "key" in r}
     assert rec_map["attempt"] == 2
     assert rec_map["token"] == "***"  # noqa: S105 # redaction placeholder assertion, not a password
+
+
+def test_xfail_mark_with_failing_subtest_matches_plain_pytest(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_xfail_sub.py",
+        '''"""XFail Subtests"""
+
+import pytest
+from pytest_claims import claim
+
+
+@claim(id="XF-SUB")
+@pytest.mark.xfail(reason="known subtest bug")
+def test_xfail_subtest(subtests) -> None:
+    """Native xfail claim with failing subtest records skipped with xfail reason."""
+    with subtests.test("check"):
+        assert False, "expected upstream failure"
+''',
+    )
+    plain = pytester.runpytest("tests/claims")
+    assert plain.ret == pytest.ExitCode.OK, plain.stdout.str() + plain.stderr.str()
+
+    res = pytester.runpytest("tests/claims", "--claims", "--claims-draft")
+    assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
+    data = json.loads((pytester.path / "claims" / "json" / "xfail-sub.json").read_text(encoding="utf-8"))
+    claim_obj = data["claims"][0]
+    assert claim_obj["status"] == "skipped"
+    assert claim_obj["cases"][0]["reason"] == "xfail: known subtest bug"

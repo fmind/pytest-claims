@@ -1096,3 +1096,99 @@ def test_three_level_shadow(svc: str) -> None:
     res_shadow = pytester.runpytest("-p", "no:randomly", "tests/unit/test_warm.py", "tests/claims/sub/test_shadow.py")
     assert res_shadow.ret == pytest.ExitCode.USAGE_ERROR
     assert "forbidden fixture(s): offline" in (res_shadow.stdout.str() + res_shadow.stderr.str())
+
+
+def test_setup_only_and_setup_plan_never_fabricate_claims(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_plan_guard.py",
+        '''"""Setup Only Guard"""
+
+from pytest_claims import claim
+
+
+@claim(id="SO-FAIL")
+def test_failing() -> None:
+    """Failing claim must never turn implemented under --setup-only."""
+    raise AssertionError("real failure")
+
+
+@claim(id="SO-TODO", status="todo", reason="planned")
+def test_todo() -> None:
+    """Todo claim must never turn implemented under --setup-only."""
+    raise NotImplementedError
+''',
+    )
+    # Fresh dir must remain absent on --claims --setup-only.
+    fresh_res = pytester.runpytest("tests/claims", "--claims", "--setup-only")
+    assert "skipped writing reports" in fresh_res.stdout.str()
+    assert not (pytester.path / "claims").exists()
+
+    # Seed baseline reports with real failures.
+    seed = pytester.runpytest("tests/claims", "--claims")
+    assert seed.ret == pytest.ExitCode.TESTS_FAILED
+    baseline = snapshot_tree(pytester.path / "claims")
+
+    for flags in (("--claims", "--setup-only"), ("--claims", "--setup-plan")):
+        res = pytester.runpytest("tests/claims", *flags)
+        assert "skipped writing reports" in res.stdout.str()
+        assert snapshot_tree(pytester.path / "claims") == baseline
+
+    chk = pytester.runpytest("tests/claims", "--claims-check", "--setup-only")
+    assert chk.ret == pytest.ExitCode.TESTS_FAILED
+    assert "cannot verify reports on a partial run" in chk.stdout.str()
+
+    prev = pytester.runpytest("tests/claims", "--claims-preview", "--setup-only")
+    assert "[implemented]" not in prev.stdout.str()
+
+
+def test_fixture_guard_survives_outer_getfixturevalue_wrapper() -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from pytest_claims import fixture_guard
+
+    orig = pytest.FixtureRequest.getfixturevalue
+    orig_plugins = list(fixture_guard._GUARD_PLUGINS)
+    orig_saved = list(fixture_guard._ORIG_GETFIXTUREVALUE)
+    orig_installed = fixture_guard._PATCH_INSTALLED[0]
+    try:
+        fixture_guard._GUARD_PLUGINS.clear()
+        fixture_guard._ORIG_GETFIXTUREVALUE.clear()
+        fixture_guard._PATCH_INSTALLED[0] = False
+
+        cfg_a = cast(Any, SimpleNamespace(rootpath="."))
+        cfg_b = cast(Any, SimpleNamespace(rootpath="."))
+        guard_a = fixture_guard.FixtureGuardPlugin(cfg_a, forbid_fixtures=frozenset({"offline"}))
+        guard_a.install_fixture_guard()
+        wrapped = pytest.FixtureRequest.getfixturevalue
+        assert wrapped is fixture_guard._guarded_getfixturevalue
+
+        def _outer(self: pytest.FixtureRequest, argname: str) -> Any:
+            return wrapped(self, argname)
+
+        cast(Any, pytest.FixtureRequest).getfixturevalue = _outer
+        guard_a.uninstall_fixture_guard()
+        assert fixture_guard._PATCH_INSTALLED[0] is True
+        saved_fn = fixture_guard._ORIG_GETFIXTUREVALUE[0]
+        assert saved_fn is orig
+
+        guard_b = fixture_guard.FixtureGuardPlugin(cfg_b, forbid_fixtures=frozenset({"offline"}))
+        guard_b.install_fixture_guard()
+        assert pytest.FixtureRequest.getfixturevalue is _outer
+        assert len(fixture_guard._ORIG_GETFIXTUREVALUE) == 1
+        assert fixture_guard._ORIG_GETFIXTUREVALUE[0] is orig
+        guard_b.uninstall_fixture_guard()
+
+        # Once outer plugin restores our wrapper, a final session restores the original method.
+        cast(Any, pytest.FixtureRequest).getfixturevalue = wrapped
+        guard_c = fixture_guard.FixtureGuardPlugin(cfg_b, forbid_fixtures=frozenset({"offline"}))
+        guard_c.install_fixture_guard()
+        guard_c.uninstall_fixture_guard()
+        assert pytest.FixtureRequest.getfixturevalue is orig
+        assert fixture_guard._PATCH_INSTALLED[0] is False
+    finally:
+        cast(Any, pytest.FixtureRequest).getfixturevalue = orig
+        fixture_guard._GUARD_PLUGINS[:] = orig_plugins
+        fixture_guard._ORIG_GETFIXTUREVALUE[:] = orig_saved
+        fixture_guard._PATCH_INSTALLED[0] = orig_installed

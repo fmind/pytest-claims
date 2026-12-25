@@ -7,12 +7,19 @@ from typing import Any
 
 import pytest
 
-from pytest_claims.models import CLAIM_MARKER, VALID_ID_RE, DeclaredStatus
+from pytest_claims.models import (
+    CLAIM_MARKER,
+    DeclaredStatus,
+    validate_claim_id,
+    validate_claim_reason,
+    validate_claim_status,
+    validate_claim_tags,
+    validate_claim_title,
+)
 
 MAX_ERROR_LINE_LEN = 16_384
 
 PARSED_MARK_KEY: pytest.StashKey[ParsedMark] = pytest.StashKey()
-IN_CALL_KEY: pytest.StashKey[bool] = pytest.StashKey()
 TODO_ITEM_KEY: pytest.StashKey[bool] = pytest.StashKey()
 
 
@@ -29,29 +36,6 @@ class ParsedMark:
     tags: tuple[str, ...]
 
 
-def _parse_mark_status(raw_status: object, nodeid: str) -> DeclaredStatus | None:
-    if raw_status is None:
-        return None
-    if raw_status == "implemented":
-        return "implemented"
-    if raw_status == "todo":
-        return "todo"
-    if raw_status == "skipped":
-        return "skipped"
-    raise pytest.UsageError(f"@claim status on {nodeid} must be one of implemented, todo, skipped; got {raw_status!r}")
-
-
-def _parse_mark_tags(raw_tags: object, nodeid: str) -> tuple[str, ...]:
-    if not isinstance(raw_tags, (tuple, list)):
-        raise pytest.UsageError(f"@claim tags on {nodeid} must be a tuple or list of non-empty strings")
-    clean_tags: list[str] = []
-    for tag in raw_tags:
-        if not isinstance(tag, str) or not tag.strip():
-            raise pytest.UsageError(f"@claim tags on {nodeid} must be a tuple or list of non-empty strings")
-        clean_tags.append(tag.strip())
-    return tuple(sorted(set(clean_tags)))
-
-
 def _validate_single_mark(
     mark: pytest.Mark,
     nodeid: str,
@@ -59,25 +43,14 @@ def _validate_single_mark(
     if len(mark.args) > 1:
         raise pytest.UsageError(f"@claim on {nodeid} accepts at most one positional argument (title)")
     raw_title = mark.args[0] if mark.args else mark.kwargs.get("title")
-    title_out: str | None = None
-    if raw_title is not None:
-        if not isinstance(raw_title, str) or not raw_title.strip():
-            raise pytest.UsageError(f"@claim title on {nodeid} must be a non-empty string")
-        title_out = str(raw_title).strip()
-    raw_id = mark.kwargs.get("id")
-    id_out: str | None = None
-    if raw_id is not None:
-        if not isinstance(raw_id, str) or not VALID_ID_RE.fullmatch(raw_id):
-            raise pytest.UsageError(f"@claim id on {nodeid} must match {VALID_ID_RE.pattern}, got {raw_id!r}")
-        id_out = str(raw_id)
-    status = _parse_mark_status(mark.kwargs.get("status"), nodeid)
-    raw_reason = mark.kwargs.get("reason")
-    reason_out: str | None = None
-    if raw_reason is not None:
-        if not isinstance(raw_reason, str):
-            raise pytest.UsageError(f"@claim reason on {nodeid} must be a string")
-        reason_out = str(raw_reason)
-    tags = _parse_mark_tags(mark.kwargs.get("tags", ()), nodeid)
+    try:
+        title_out = validate_claim_title(raw_title, context=nodeid)
+        id_out = validate_claim_id(mark.kwargs.get("id"), context=nodeid)
+        status = validate_claim_status(mark.kwargs.get("status"), context=nodeid)
+        reason_out = validate_claim_reason(mark.kwargs.get("reason"), context=nodeid)
+        tags = validate_claim_tags(mark.kwargs.get("tags", ()), context=nodeid)
+    except ValueError as exc:
+        raise pytest.UsageError(str(exc)) from exc
     return title_out, id_out, status, reason_out, tags
 
 

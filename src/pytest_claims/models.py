@@ -43,37 +43,81 @@ def worst_status(statuses: Iterable[ClaimStatus]) -> ClaimStatus:
     return result
 
 
-def _parse_declared_status(raw: object) -> DeclaredStatus:
-    if raw == "implemented":
+def validate_claim_title(raw_title: object, *, context: str | None = None) -> str | None:
+    """Validate and normalize an optional `@claim` title string."""
+    if raw_title is None:
+        return None
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        msg = (
+            f"@claim title on {context} must be a non-empty string"
+            if context is not None
+            else f"Invalid claim title {raw_title!r}; must be a non-empty string"
+        )
+        raise ValueError(msg)
+    return raw_title.strip()
+
+
+def validate_claim_id(raw_id: object, *, context: str | None = None) -> str | None:
+    """Validate an optional `@claim` identifier against `VALID_ID_RE`."""
+    if raw_id is None:
+        return None
+    if not isinstance(raw_id, str) or not VALID_ID_RE.fullmatch(raw_id):
+        msg = (
+            f"@claim id on {context} must match {VALID_ID_RE.pattern}, got {raw_id!r}"
+            if context is not None
+            else f"Invalid claim id {raw_id!r}; must match {VALID_ID_RE.pattern}"
+        )
+        raise ValueError(msg)
+    return raw_id
+
+
+def validate_claim_status(raw_status: object, *, context: str | None = None) -> DeclaredStatus | None:
+    """Validate an optional declared `@claim` lifecycle status."""
+    if raw_status is None:
+        return None
+    if raw_status == "implemented":
         return "implemented"
-    if raw == "todo":
+    if raw_status == "todo":
         return "todo"
-    if raw == "skipped":
+    if raw_status == "skipped":
         return "skipped"
-    raise ValueError(f"Invalid declared claim status: {raw!r}")
+    msg = (
+        f"@claim status on {context} must be one of implemented, todo, skipped; got {raw_status!r}"
+        if context is not None
+        else f"Invalid claim status {raw_status!r}; expected one of: implemented, todo, skipped"
+    )
+    raise ValueError(msg)
 
 
-def _parse_claim_status(raw: object) -> ClaimStatus:
-    if raw == "implemented":
-        return "implemented"
-    if raw == "todo":
-        return "todo"
-    if raw == "skipped":
-        return "skipped"
-    if raw == "broken":
-        return "broken"
-    raise ValueError(f"Invalid claim status: {raw!r}")
+def validate_claim_reason(raw_reason: object, *, context: str | None = None) -> str | None:
+    """Validate an optional `@claim` reason string."""
+    if raw_reason is None:
+        return None
+    if not isinstance(raw_reason, str):
+        msg = (
+            f"@claim reason on {context} must be a string"
+            if context is not None
+            else f"Invalid claim reason {raw_reason!r}; must be a string"
+        )
+        raise ValueError(msg)  # noqa: TRY004 # preserve ValueError contract for @claim API
+    return raw_reason
 
 
-def coerce_json_value(raw: object) -> JsonValue:
-    """Coerce untrusted primitive payloads into JSON-safe values."""
-    if raw is None or isinstance(raw, (bool, int, float, str)):
-        return raw
-    if isinstance(raw, list):
-        return [coerce_json_value(item) for item in raw]
-    if isinstance(raw, Mapping):
-        return {str(k): coerce_json_value(v) for k, v in raw.items()}
-    return str(raw)
+def validate_claim_tags(raw_tags: object, *, context: str | None = None) -> tuple[str, ...]:
+    """Validate and sort `@claim` tags from a tuple or list of non-empty strings."""
+    msg = (
+        f"@claim tags on {context} must be a tuple or list of non-empty strings"
+        if context is not None
+        else "Invalid claim tags; must be a tuple or list of non-empty strings"
+    )
+    if not isinstance(raw_tags, (tuple, list)):
+        raise ValueError(msg)  # noqa: TRY004 # preserve ValueError contract for @claim API
+    clean_tags: list[str] = []
+    for tag in raw_tags:
+        if not isinstance(tag, str) or not tag.strip():
+            raise ValueError(msg)
+        clean_tags.append(tag.strip())
+    return tuple(sorted(set(clean_tags)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +139,8 @@ class RecordEntry:
         """Deserialize from a primitive mapping."""
         raw_key = data.get("key")
         if raw_key is not None:
+            from pytest_claims.wire import coerce_json_value  # noqa: PLC0415 # keep wire codec decoupled from models
+
             return cls(key=str(raw_key), value=coerce_json_value(data.get("value")))
         return cls(text=str(data.get("text", "")))
 
@@ -345,140 +391,6 @@ class TagSummary:
 
 
 @dataclass(frozen=True, slots=True)
-class ClaimWireMeta:
-    """Validated worker-to-controller claim metadata wire envelope."""
-
-    base_declared_status: DeclaredStatus
-    claim_id: str
-    declared_status: DeclaredStatus
-    id_explicit: bool
-    is_parametrized: bool
-    module_description: str
-    module_title: str
-    params: tuple[tuple[str, JsonValue], ...]
-    qualname: str
-    section: str | None
-    section_description: str
-    slug: str
-    source: SourceLocation | None
-    summary: str
-    tags: tuple[str, ...]
-    title: str
-
-    def to_dict(self) -> dict[str, object]:
-        """Serialize to an execnet-safe primitive dictionary for `user_properties`."""
-        return {
-            "base_declared_status": self.base_declared_status,
-            "claim_id": self.claim_id,
-            "declared_status": self.declared_status,
-            "id_explicit": self.id_explicit,
-            "is_parametrized": self.is_parametrized,
-            "module_description": self.module_description,
-            "module_title": self.module_title,
-            "params": [[k, v] for k, v in self.params],
-            "qualname": self.qualname,
-            "section": self.section,
-            "section_description": self.section_description,
-            "slug": self.slug,
-            "source": self.source.to_dict() if self.source is not None else None,
-            "summary": self.summary,
-            "tags": list(self.tags),
-            "title": self.title,
-        }
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, object]) -> ClaimWireMeta:
-        """Deserialize and validate a wire metadata mapping."""
-        raw_params = data.get("params")
-        params: tuple[tuple[str, JsonValue], ...] = (
-            tuple(
-                (str(pair[0]), coerce_json_value(pair[1]))
-                for pair in raw_params
-                if isinstance(pair, (list, tuple)) and len(pair) == 2
-            )
-            if isinstance(raw_params, list)
-            else ()
-        )
-        raw_tags = data.get("tags")
-        tags = tuple(str(tag) for tag in raw_tags) if isinstance(raw_tags, list) else ()
-        raw_source = data.get("source")
-        source = SourceLocation.from_dict(raw_source) if isinstance(raw_source, Mapping) else None
-        raw_section = data.get("section")
-        declared = _parse_declared_status(data["declared_status"])
-        base_declared = _parse_declared_status(data.get("base_declared_status", declared))
-        return cls(
-            base_declared_status=base_declared,
-            claim_id=str(data["claim_id"]),
-            declared_status=declared,
-            id_explicit=bool(data.get("id_explicit")),
-            is_parametrized=bool(data.get("is_parametrized")),
-            module_description=str(data.get("module_description", "")),
-            module_title=str(data["module_title"]),
-            params=params,
-            qualname=str(data["qualname"]),
-            section=str(raw_section) if raw_section is not None else None,
-            section_description=str(data.get("section_description", "")),
-            slug=str(data["slug"]),
-            source=source,
-            summary=str(data.get("summary", "")),
-            tags=tags,
-            title=str(data["title"]),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class PhasePayload:
-    """Validated worker-to-controller single-phase report envelope."""
-
-    when: str
-    status: ClaimStatus
-    reason: str | None = None
-    steps: tuple[StepRecord, ...] = ()
-    records: tuple[RecordEntry, ...] = ()
-    meta: ClaimWireMeta | None = None
-
-    def to_dict(self) -> dict[str, object]:
-        """Serialize to an execnet-safe primitive dictionary for `user_properties`."""
-        payload: dict[str, object] = {
-            "reason": self.reason,
-            "records": [entry.to_dict() for entry in self.records],
-            "status": self.status,
-            "steps": [step.to_dict() for step in self.steps],
-            "when": self.when,
-        }
-        if self.meta is not None:
-            payload["meta"] = self.meta.to_dict()
-        return payload
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, object]) -> PhasePayload:
-        """Deserialize and validate a phase payload mapping."""
-        raw_steps = data.get("steps")
-        steps = (
-            tuple(StepRecord.from_dict(s) for s in raw_steps if isinstance(s, Mapping))
-            if isinstance(raw_steps, list)
-            else ()
-        )
-        raw_records = data.get("records")
-        records = (
-            tuple(RecordEntry.from_dict(r) for r in raw_records if isinstance(r, Mapping))
-            if isinstance(raw_records, list)
-            else ()
-        )
-        raw_meta = data.get("meta")
-        meta = ClaimWireMeta.from_dict(raw_meta) if isinstance(raw_meta, Mapping) else None
-        raw_reason = data.get("reason")
-        return cls(
-            when=str(data.get("when", "")),
-            status=_parse_claim_status(data["status"]),
-            reason=raw_reason if isinstance(raw_reason, str) and raw_reason else None,
-            steps=steps,
-            records=records,
-            meta=meta,
-        )
-
-
-@dataclass(frozen=True, slots=True)
 class IndexReport:
     """Root index payload for `claims/json/index.json` and `claims/README.md`."""
 
@@ -499,3 +411,49 @@ class IndexReport:
             "schema_version": SCHEMA_VERSION,
             "tags": [tag.to_dict() for tag in self.tags],
         }
+
+
+# Re-export wire codecs for backwards compatibility with callers importing from pytest_claims.models.
+from pytest_claims.wire import (  # noqa: E402 # re-export after model definitions to avoid circular import
+    ClaimWireMeta,
+    PhasePayload,
+    coerce_json_value,
+)
+
+__all__ = [
+    "CLAIM_MARKER",
+    "DECLARED_STATUSES",
+    "DEFAULT_FORMATS",
+    "RESERVED_SLUGS",
+    "SCHEMA_VERSION",
+    "STATUS_SEVERITY",
+    "VALID_FORMATS",
+    "VALID_ID_RE",
+    "VALID_SLUG_RE",
+    "CaseRecord",
+    "ClaimRecord",
+    "ClaimStatus",
+    "ClaimWireMeta",
+    "DeclaredStatus",
+    "IndexReport",
+    "JsonScalar",
+    "JsonValue",
+    "ModuleReport",
+    "ModuleSummary",
+    "OpenItem",
+    "OutputFormat",
+    "PhasePayload",
+    "RecordEntry",
+    "SourceLocation",
+    "StatusCounts",
+    "StepRecord",
+    "StepStatus",
+    "TagSummary",
+    "coerce_json_value",
+    "validate_claim_id",
+    "validate_claim_reason",
+    "validate_claim_status",
+    "validate_claim_tags",
+    "validate_claim_title",
+    "worst_status",
+]

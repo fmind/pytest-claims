@@ -64,11 +64,15 @@ def _resolve_parent_and_leaf(
     return (json_h if is_json else claims_h), leaf
 
 
-def has_context_file(claims_dir: Path) -> bool:
+def has_context_file(claims_dir: Path, *, rootpath: Path | None = None) -> bool:
     """Return True when `<claims_dir>/CONTEXT.md` exists as a regular non-symlink file."""
     try:
-        handle = open_pinned_dir(claims_dir)
-    except (OSError, RuntimeError):
+        if rootpath is not None:
+            safe_dir = confine_subdir(rootpath, claims_dir, option_name="--claims-dir")
+            handle = open_confined_dir(rootpath, safe_dir, create=False)
+        else:
+            handle = open_pinned_dir(claims_dir)
+    except (OSError, RuntimeError, ValueError):
         return False
     if handle is None:
         return False

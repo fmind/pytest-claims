@@ -9,6 +9,7 @@ import textwrap
 import unicodedata
 from pathlib import Path, PurePath
 
+from pytest_claims.fs import safe_home
 from pytest_claims.models import RESERVED_SLUGS, VALID_ID_RE, VALID_SLUG_RE
 
 TRUNCATION_MARKER = "... [truncated]"
@@ -49,12 +50,8 @@ def _is_absolute_any_os(path: PurePath) -> bool:
     return path.is_absolute() or path.as_posix().startswith("/") or bool(_WINDOWS_ABS_RE.match(str(path)))
 
 
-def safe_home() -> Path | None:
-    """Return the current user's home directory, or `None` when unavailable."""
-    try:
-        return Path.home()
-    except RuntimeError:
-        return None
+def _simple_casefold(text: str) -> str:
+    return "".join(cf if len(cf) == 1 else ch.lower() for ch in text for cf in (ch.casefold(),))
 
 
 def _path_forms(path: Path) -> list[Path]:
@@ -163,14 +160,15 @@ class PathScrubber:
         pattern_raws: list[str] = []
         for path, prefix_repl, bare_repl in entries:
             for raw in _path_string_variants(path):
-                key = raw.lower() if case_insensitive else raw
+                key = _simple_casefold(raw) if case_insensitive else raw
                 if key not in candidates:
                     candidates[key] = (prefix_repl, bare_repl)
                     pattern_raws.append(raw)
 
         self._repls: dict[str, tuple[str, str]] = candidates
-        if pattern_raws:
-            ordered = sorted(pattern_raws, key=len, reverse=True)
+        ordered = sorted(pattern_raws, key=len, reverse=True)
+        self._ordered_raws: tuple[str, ...] = tuple(ordered) if case_insensitive else ()
+        if ordered:
             joined = "|".join(re.escape(raw) for raw in ordered)
             flags = re.IGNORECASE if case_insensitive else 0
             self._pattern: re.Pattern[str] | None = re.compile(
@@ -180,6 +178,16 @@ class PathScrubber:
         else:
             self._pattern = None
 
+    def _lookup_repl(self, matched: str) -> tuple[str, str]:
+        key = _simple_casefold(matched) if self._case_insensitive else matched
+        repl = self._repls.get(key)
+        if repl is not None:
+            return repl
+        for raw in self._ordered_raws:
+            if re.fullmatch(re.escape(raw), matched, re.IGNORECASE):
+                return self._repls[_simple_casefold(raw)]
+        raise KeyError(matched)
+
     def scrub(self, text: str) -> str:
         """Replace configured absolute paths and pytest temp prefixes with portable placeholders."""
         if not text:
@@ -187,9 +195,7 @@ class PathScrubber:
         result = text
         if self._pattern is not None:
             result = self._pattern.sub(
-                lambda m: self._repls[m.group(1).lower() if self._case_insensitive else m.group(1)][
-                    0 if m.group(2) else 1
-                ],
+                lambda m: self._lookup_repl(m.group(1))[0 if m.group(2) else 1],
                 result,
             )
         return _PYTEST_TEMP_SUFFIX_RE.sub("<tmp>", result)

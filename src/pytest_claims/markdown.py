@@ -10,12 +10,12 @@ from pytest_claims.text import strip_html_comments
 
 _HTML_OPEN_RE = re.compile(r"<(?=[A-Za-z/?!])")
 _SAFE_HTTPS_LINK_RE = re.compile(r"(?<![\\!])\[([^\]\[!\\<`]+)\]\((https://[^\s()<>\"'\\`]+)\)")
-_ATX_HEADING_RE = re.compile(r"^( {0,3})(#{1,6})(\s+|$)")
-_SETEXT_UNDERLINE_RE = re.compile(r"^( {0,3})(=+|-+)[ \t]*$")
+_ATX_HEADING_RE = re.compile(r"^( *)(#{1,6})(\s+|$)")
+_SETEXT_UNDERLINE_RE = re.compile(r"^( *)(-+|=+)[ \t]*$")
 _COL0_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 _CLOSING_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_INDENTED_FENCE_RE = re.compile(r"^( {1,3})(`{3,}|~{3,})")
-_LEADING_FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})")
+_INDENTED_FENCE_RE = re.compile(r"^( +)(`{3,}|~{3,})")
+_LEADING_FENCE_RE = re.compile(r"^( *)(`{3,}|~{3,})")
 _BLOCK_START_RE = re.compile(r"^(?:\s{0,3}(?:[-*+]\s|\d+[.)]\s|>\s?|#{1,6}\s|\[[^\]]+\]:|\||`{3,}|~{3,})|\s{4,})")
 _MD_CONTAINER_PREFIX_RE = re.compile(r"^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)")
 _GFM_TABLE_DELIMITER_RE = re.compile(r"^[ \t]*(?=.*\|)(?=.*-)[\s|:-]+$")
@@ -257,16 +257,14 @@ def escape_md_inline(text: str) -> str:
 def escape_md_heading(text: str, *, escape_pipes: bool = False) -> str:
     """Escape characters that could break headings, HTML, links, or table cells while preserving inline code."""
     text = strip_html_comments(text)
+    escape_chars = "\\`![]*~|" if escape_pipes else "\\`![]*~"
     parts: list[str] = []
     for is_code, seg in split_inline_code_spans(text):
         if is_code:
             parts.append(_PIPE_BS_RE.sub(lambda m: m.group(1) * 2 + r"\|", seg) if escape_pipes else seg)
         else:
-            escaped = seg.replace("\\", "\\\\").replace("`", "\\`")
+            escaped = _escape_inline_chars(seg, escape_chars=escape_chars)
             escaped = _HTML_OPEN_RE.sub("&lt;", escaped)
-            escaped = escaped.replace("!", "\\!").replace("[", "\\[").replace("]", "\\]")
-            if escape_pipes:
-                escaped = escaped.replace("|", "\\|")
             parts.append(escaped)
     return "".join(parts)
 

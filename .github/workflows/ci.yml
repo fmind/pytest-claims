@@ -102,7 +102,7 @@ jobs:
           --with 'pytest>=9.0,<9.1' --with 'pytest-randomly>=5.1.0'
           --with 'pytest-socket>=0.8.1' --with 'pytest-timeout>=2.4.0'
           --with 'pytest-xdist>=3.6.0' --with 'jsonschema>=4.23.0' --python 3.12
-          pytest -n auto --dist loadscope tests/claims --claims-check
+          pytest -n auto --dist worksteal tests/claims --claims-check
   macos:
     # Exercise macOS symlinked temp roots, case-insensitive paths, and macOS lockfile pins.
     name: Test on macOS

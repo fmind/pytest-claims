@@ -651,3 +651,64 @@ def test_wire_meta_and_phase_payload_round_trip_and_validation() -> None:
         PhasePayload.from_dict({"when": "call", "status": "bogus"})
     with pytest.raises(ValueError, match="Invalid declared claim status"):
         ClaimWireMeta.from_dict({**raw_meta, "declared_status": "bogus"})
+
+
+def test_dir_handle_leaf_guards_windows_toctou_parent_context_and_eager_claim_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    from pytest_claims import fs
+
+    claims_dir = tmp_path / "claims"
+    claims_dir.mkdir()
+    handle = fs.open_pinned_dir(claims_dir)
+    assert handle is not None
+    with handle:
+        for bad_leaf in ("", ".", "..", "../evil", "a/b", "a\\b"):
+            with pytest.raises(ValueError, match="Unsafe"):
+                handle.read_regular_bytes(bad_leaf, max_bytes=128)
+            with pytest.raises(ValueError, match="Unsafe"):
+                handle.rmdir_if_empty(bad_leaf)
+
+    # Simulate Windows non-O_NOFOLLOW read_regular_bytes detecting swapped (st_dev, st_ino).
+    target = claims_dir / "note.md"
+    target.write_text("# Note\n", encoding="utf-8")
+    real_fstat = os.fstat
+    orig_nofollow = getattr(os, "O_NOFOLLOW", None)
+    monkeypatch.setattr(fs, "SUPPORTS_DIR_FD", False)
+    if orig_nofollow is not None:
+        monkeypatch.delattr(os, "O_NOFOLLOW")
+
+    def _swapped_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        return SimpleNamespace(st_mode=st.st_mode, st_dev=st.st_dev, st_ino=st.st_ino + 999, st_size=st.st_size)
+
+    monkeypatch.setattr(os, "fstat", _swapped_fstat)
+    win_handle = fs.open_pinned_dir(claims_dir)
+    assert win_handle is not None
+    with win_handle, pytest.raises(RuntimeError, match="swapped or symlinked"):
+        win_handle.read_regular_bytes("note.md", max_bytes=128)
+    monkeypatch.undo()
+
+    # has_context_file(..., rootpath=...) refuses symlinked intermediate parents.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside"
+    (outside / "claims").mkdir(parents=True)
+    (outside / "claims" / "CONTEXT.md").write_text("# Outside\n", encoding="utf-8")
+    (repo / "docs").symlink_to(outside, target_is_directory=True)
+    assert has_context_file(repo / "docs" / "claims", rootpath=repo) is False
+
+    # Eager @claim validation rejects blank title, non-string reason, and bad tags at decoration time.
+    claim_any: Any = claim
+    with pytest.raises(ValueError, match="Invalid claim title"):
+        claim_any("   ")
+    with pytest.raises(ValueError, match="Invalid claim reason"):
+        claim_any("Valid", reason=123)
+    with pytest.raises(ValueError, match="Invalid claim tags"):
+        claim_any("Valid", tags="auth")
+    with pytest.raises(ValueError, match="Invalid claim tags"):
+        claim_any("Valid", tags=("ok", "  "))

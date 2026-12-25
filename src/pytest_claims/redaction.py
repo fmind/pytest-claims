@@ -94,6 +94,7 @@ __all__ = [
     "MIN_TRANSIENT_SECRET_LEN",
     "MIN_TRUNCATED_SECRET_PREFIX_LEN",
     "REDACTED_PLACEHOLDER",
+    "augment_secrets_with_scrubber",
     "harvest_secrets",
     "is_general_sequence_or_set",
     "is_sensitive_key",
@@ -325,25 +326,32 @@ def scrub_secrets(text: str, secret_values: set[str]) -> str:
     return text
 
 
+def augment_secrets_with_scrubber(secret_values: Iterable[str], scrubber: PathScrubber) -> set[str]:
+    """Extend recorded secret strings with path-scrubbed variants once before batch scrubbing."""
+    augmented = set(secret_values)
+    for secret in tuple(augmented):
+        scrubbed_secret = scrubber.scrub(secret)
+        if (
+            scrubbed_secret != secret
+            and len(scrubbed_secret) >= MIN_TRANSIENT_SECRET_LEN
+            and scrubbed_secret not in _BARE_PATH_PLACEHOLDERS
+        ):
+            augmented.add(scrubbed_secret)
+    return augmented
+
+
 def sanitize_single_line(
     text: str,
     scrubber: PathScrubber,
     *,
     max_len: int = MAX_STRING_LEN,
     secret_values: set[str] | None = None,
+    pre_augmented: bool = False,
 ) -> str:
     """Strip unsafe Unicode first, then scrub paths and secrets, then bound length."""
     value = scrubber.scrub(strip_unsafe_unicode(text, multiline=False))
     if secret_values:
-        augmented = set(secret_values)
-        for secret in secret_values:
-            scrubbed_secret = scrubber.scrub(secret)
-            if (
-                scrubbed_secret != secret
-                and len(scrubbed_secret) >= MIN_TRANSIENT_SECRET_LEN
-                and scrubbed_secret not in _BARE_PATH_PLACEHOLDERS
-            ):
-                augmented.add(scrubbed_secret)
+        augmented = secret_values if pre_augmented else augment_secrets_with_scrubber(secret_values, scrubber)
         value = scrub_secrets(value, augmented)
     return truncate_text(value, max_len)
 

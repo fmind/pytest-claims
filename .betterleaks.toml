@@ -9,10 +9,12 @@ prefilter = '''
   startsWithAny(trimPrefix(attributes["path"], "./"), [
     ".git/",
     ".hypothesis/",
+    ".mypy_cache/",
     ".pytest_cache/",
     ".ruff_cache/",
     ".ty_cache/",
     ".venv/",
+    "build/",
     "dist/",
   ])
   || attributes["path"] matches `(?:^|/)__pycache__/`

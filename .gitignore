@@ -5,6 +5,7 @@
 .env*
 !.env.example
 .hypothesis/
+.mypy_cache/
 .pytest_cache/
 .ruff_cache/
 .ty_cache/

@@ -158,6 +158,20 @@ def _normalize_record_mapping(
     return result
 
 
+def _scrub_presort_str(item: object, scrubber: PathScrubber) -> str:
+    if isinstance(item, Path):
+        return scrubber.scrub(item.as_posix())
+    if isinstance(item, (str, UserString)):
+        return scrubber.scrub(str(item))
+    if isinstance(item, tuple):
+        return "(" + ", ".join(f"{type(el).__name__}:{_scrub_presort_str(el, scrubber)}" for el in item) + ")"
+    return scrubber.scrub(str(item))
+
+
+def _set_presort_key(item: object, scrubber: PathScrubber) -> tuple[str, str]:
+    return (type(item).__name__, _scrub_presort_str(item, scrubber))
+
+
 def _normalize_record_seq_or_set(
     value: Iterable[object],
     scrubber: PathScrubber,
@@ -169,7 +183,7 @@ def _normalize_record_seq_or_set(
     is_set = isinstance(value, AbstractSet)
     fields = namedtuple_fields(value)
     seq: Iterable[object] = (
-        sorted(value, key=lambda x: (type(x).__name__, str(x)))
+        sorted(value, key=lambda x: _set_presort_key(x, scrubber))
         if isinstance(value, AbstractSet) and len(value) > MAX_COLLECTION_ITEMS
         else value
     )
@@ -232,17 +246,23 @@ def scrub_json_value(
     scrubber: PathScrubber,
     *,
     max_len: int = MAX_STRING_LEN,
+    pre_augmented: bool = False,
 ) -> JsonValue:
     """Recursively scrub transient secret strings and apply final length bounds to JSON values."""
     if isinstance(value, str):
-        return sanitize_single_line(value, scrubber, max_len=max_len, secret_values=secret_values)
+        return sanitize_single_line(
+            value, scrubber, max_len=max_len, secret_values=secret_values, pre_augmented=pre_augmented
+        )
     if isinstance(value, list):
-        return [scrub_json_value(item, secret_values, scrubber, max_len=max_len) for item in value]
+        return [
+            scrub_json_value(item, secret_values, scrubber, max_len=max_len, pre_augmented=pre_augmented)
+            for item in value
+        ]
     if isinstance(value, dict):
         return {
-            sanitize_single_line(k, scrubber, max_len=128, secret_values=secret_values): scrub_json_value(
-                v, secret_values, scrubber, max_len=max_len
-            )
+            sanitize_single_line(
+                k, scrubber, max_len=128, secret_values=secret_values, pre_augmented=pre_augmented
+            ): scrub_json_value(v, secret_values, scrubber, max_len=max_len, pre_augmented=pre_augmented)
             for k, v in value.items()
         }
     return value
