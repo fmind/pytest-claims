@@ -2,7 +2,7 @@
 # Docs: https://packaging.python.org/en/latest/specifications/pyproject-toml/
 [project]
 name = "pytest-claims"
-version = "0.1.6"
+version = "0.2.0"
 description = "Turn pytest specs into Markdown and JSON claims."
 readme = "README.md"
 license = "MIT"
