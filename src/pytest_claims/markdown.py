@@ -10,11 +10,12 @@ from pytest_claims.text import strip_html_comments
 
 _HTML_OPEN_RE = re.compile(r"<(?=[A-Za-z/?!])")
 _SAFE_HTTPS_LINK_RE = re.compile(r"(?<![\\!])\[([^\]\[!\\<`]+)\]\((https://[^\s()<>\"'\\`]+)\)")
-_ATX_HEADING_RE = re.compile(r"^( {0,3})(#{1,6})(\s+)")
+_ATX_HEADING_RE = re.compile(r"^( {0,3})(#{1,6})(\s+|$)")
 _SETEXT_UNDERLINE_RE = re.compile(r"^( {0,3})(=+|-+)[ \t]*$")
 _COL0_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 _CLOSING_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INDENTED_FENCE_RE = re.compile(r"^( {1,3})(`{3,}|~{3,})")
+_LEADING_FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})")
 _BLOCK_START_RE = re.compile(r"^(?:\s{0,3}(?:[-*+]\s|\d+[.)]\s|>\s?|#{1,6}\s|\[[^\]]+\]:|\||`{3,}|~{3,})|\s{4,})")
 _MD_CONTAINER_PREFIX_RE = re.compile(r"^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)")
 _GFM_TABLE_DELIMITER_RE = re.compile(r"^[ \t]*(?=.*\|)(?=.*-)[\s|:-]+$")
@@ -109,17 +110,32 @@ def _is_gfm_table_delimiter_row(line: str) -> bool:
         remaining = remaining[match.end() :]
 
 
+def _split_container_prefix(line: str) -> tuple[str, str]:
+    pos = 0
+    while match := _MD_CONTAINER_PREFIX_RE.match(line, pos):
+        pos = match.end()
+    return line[:pos], line[pos:]
+
+
 def _sanitize_markdown_line(line: str) -> str:
     if ind_match := _INDENTED_FENCE_RE.match(line):
         prefix, fence = ind_match.group(1), ind_match.group(2)
         esc_fence = "".join(f"\\{ch}" for ch in fence)
         rest = _sanitize_prose_segment(line[ind_match.end() :])
         return f"{prefix}{esc_fence}{rest}"
-    rebuilt = "".join(
-        seg if is_code else _sanitize_prose_segment(seg) for is_code, seg in split_inline_code_spans(line)
-    )
-    rebuilt = _ATX_HEADING_RE.sub(lambda m: f"{m.group(1)}\\{m.group(2)}{m.group(3)}", rebuilt)
-    rebuilt = _SETEXT_UNDERLINE_RE.sub(lambda m: f"{m.group(1)}\\{m.group(2)}", rebuilt)
+    container_prefix, content = _split_container_prefix(line)
+    if container_prefix and (fence_match := _LEADING_FENCE_RE.match(content)):
+        fence_indent, fence = fence_match.group(1), fence_match.group(2)
+        esc_fence = "".join(f"\\{ch}" for ch in fence)
+        rest = _sanitize_prose_segment(content[fence_match.end() :])
+        rebuilt_content = f"{fence_indent}{esc_fence}{rest}"
+    else:
+        rebuilt_content = "".join(
+            seg if is_code else _sanitize_prose_segment(seg) for is_code, seg in split_inline_code_spans(content)
+        )
+        rebuilt_content = _ATX_HEADING_RE.sub(lambda m: f"{m.group(1)}\\{m.group(2)}{m.group(3)}", rebuilt_content)
+        rebuilt_content = _SETEXT_UNDERLINE_RE.sub(lambda m: f"{m.group(1)}\\{m.group(2)}", rebuilt_content)
+    rebuilt = f"{container_prefix}{rebuilt_content}"
     if _is_gfm_table_delimiter_row(rebuilt):
         return rebuilt.replace("|", "\\|")
     return rebuilt

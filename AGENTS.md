@@ -42,7 +42,7 @@ Generated reports under `claims/` are committed living specifications verified v
 
 ## Layout
 
-- **`src/pytest_claims/`**: Public API, models, worker sanitizer, Markdown/JSON renderers, atomic storage, pytest plugin, and packaged JSON Schema v1.
+- **`src/pytest_claims/`**: Public API, models/wire codecs, markers, worker redaction/sanitizer, Markdown/JSON renderers, target guards, confined `fs` helpers, atomic storage, pytest plugin, and packaged JSON Schema v1.
 - **`tests/` & `tests/claims/`**: Offline unit and `pytester` suites, fixture projects in `tests/fixtures/`, and dogfooded `@claim` specs rendered into `claims/`.
 - **`.agents/skills/`**: Repo release workflow (`release`).
 - **Docs**: [README.md](README.md), [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), and [docs/assets/overview.svg](docs/assets/overview.svg).

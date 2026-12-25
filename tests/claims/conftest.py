@@ -53,10 +53,11 @@ def run_pytest() -> RunPytest:
         return subprocess.run(
             [sys.executable, "-m", "pytest", *args],
             cwd=cwd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=45,
         )
 
     return _run

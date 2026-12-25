@@ -10,14 +10,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import pytest
 
 from pytest_claims.api import MAX_RECORDS_PER_CASE, MAX_STEP_DEPTH, MAX_STEPS_PER_CASE
+from pytest_claims.markers import ParsedMark, extract_first_error_line
 from pytest_claims.models import (
     STATUS_SEVERITY,
     ClaimStatus,
+    ClaimWireMeta,
     DeclaredStatus,
     JsonValue,
     RecordEntry,
@@ -26,13 +28,11 @@ from pytest_claims.models import (
     StepStatus,
     worst_status,
 )
+from pytest_claims.redaction import harvest_secrets, sanitize_single_line, should_mask_entry
 from pytest_claims.sanitize import (
-    harvest_secrets,
     normalize_parametrize_value,
     normalize_record_value,
-    sanitize_single_line,
     scrub_json_value,
-    should_mask_entry,
 )
 from pytest_claims.text import (
     MAX_RAW_CAPTURE_LEN,
@@ -47,38 +47,6 @@ from pytest_claims.text import (
 )
 
 type _PendingRecord = tuple[str, str | None, JsonValue]
-
-
-class ClaimMarkData(Protocol):
-    """Minimal read-only mark protocol consumed by worker metadata builders."""
-
-    @property
-    def has_mark(self) -> bool:
-        """Return True when the item carries a `@claim` mark."""
-
-    @property
-    def title(self) -> str | None:
-        """Return optional explicit claim title."""
-
-    @property
-    def claim_id(self) -> str | None:
-        """Return optional explicit claim ID."""
-
-    @property
-    def status(self) -> DeclaredStatus:
-        """Return effective declared status."""
-
-    @property
-    def base_status(self) -> DeclaredStatus:
-        """Return base declared status before per-param overrides."""
-
-    @property
-    def reason(self) -> str | None:
-        """Return optional declared reason."""
-
-    @property
-    def tags(self) -> tuple[str, ...]:
-        """Return normalized claim tags."""
 
 
 @dataclass(slots=True)
@@ -246,27 +214,26 @@ class ParsedClaimMeta:
     params: tuple[tuple[str, JsonValue], ...]
     param_secrets: frozenset[str]
 
-    def to_wire_dict(self, *, scrubbed_params: tuple[tuple[str, JsonValue], ...] | None = None) -> dict[str, object]:
-        """Serialize to an execnet-safe primitive dictionary for `user_properties`."""
-        params_out = self.params if scrubbed_params is None else scrubbed_params
-        return {
-            "base_declared_status": self.base_declared_status,
-            "claim_id": self.claim_id,
-            "declared_status": self.declared_status,
-            "id_explicit": self.id_explicit,
-            "is_parametrized": self.is_parametrized,
-            "module_description": self.module_description,
-            "module_title": self.module_title,
-            "params": [[k, v] for k, v in params_out],
-            "qualname": self.qualname,
-            "section": self.section,
-            "section_description": self.section_description,
-            "slug": self.slug,
-            "source": self.source.to_dict() if self.source is not None else None,
-            "summary": self.summary,
-            "tags": list(self.tags),
-            "title": self.title,
-        }
+    def to_wire_meta(self, *, scrubbed_params: tuple[tuple[str, JsonValue], ...] | None = None) -> ClaimWireMeta:
+        """Build the typed wire metadata envelope ready for `user_properties`."""
+        return ClaimWireMeta(
+            base_declared_status=self.base_declared_status,
+            claim_id=self.claim_id,
+            declared_status=self.declared_status,
+            id_explicit=self.id_explicit,
+            is_parametrized=self.is_parametrized,
+            module_description=self.module_description,
+            module_title=self.module_title,
+            params=self.params if scrubbed_params is None else scrubbed_params,
+            qualname=self.qualname,
+            section=self.section,
+            section_description=self.section_description,
+            slug=self.slug,
+            source=self.source,
+            summary=self.summary,
+            tags=self.tags,
+            title=self.title,
+        )
 
 
 @dataclass(slots=True)
@@ -293,8 +260,7 @@ class PhaseContext:
 
 
 def _get_module_heading(item: pytest.Item, scrubber: PathScrubber) -> tuple[str, str]:
-    raw_mod_doc = inspect.getdoc(getattr(item, "module", None))
-    heading_raw, body = split_pep257_docstring(raw_mod_doc)
+    heading_raw, body = split_pep257_docstring(inspect.getdoc(getattr(item, "module", None)))
     if heading_raw is None:
         raise pytest.UsageError(f"Claim module {item.path} must define a module docstring")
     title = sanitize_heading_text(heading_raw, scrubber)
@@ -307,8 +273,7 @@ def _get_section_heading(item: pytest.Item, scrubber: PathScrubber) -> tuple[str
     cls = getattr(item, "cls", None)
     if cls is None:
         return None, ""
-    raw_cls_doc = inspect.getdoc(cls)
-    heading_raw, body = split_pep257_docstring(raw_cls_doc)
+    heading_raw, body = split_pep257_docstring(inspect.getdoc(cls))
     if heading_raw is None:
         raise pytest.UsageError(f"Claim class {cls.__name__} in {item.path} must define a class docstring")
     heading = sanitize_heading_text(heading_raw, scrubber)
@@ -367,7 +332,8 @@ def _coerce_path_value(raw: object) -> Path | None:
     if isinstance(raw, Path):
         return raw
     if isinstance(raw, os.PathLike):
-        return Path(os.fspath(raw))
+        fs = os.fspath(raw)
+        return Path(fs) if isinstance(fs, str) else None
     return None
 
 
@@ -384,7 +350,7 @@ def extract_cached_tmp_path(item: pytest.Item) -> Path | None:
         return None
     for name in ("tmp_path", "tmpdir"):
         defs = name2defs.get(name)
-        if not defs:
+        if not isinstance(defs, Sequence) or not defs:
             continue
         cached = getattr(defs[-1], "cached_result", None)
         if isinstance(cached, tuple) and len(cached) >= 1 and (path := _coerce_path_value(cached[0])) is not None:
@@ -392,11 +358,7 @@ def extract_cached_tmp_path(item: pytest.Item) -> Path | None:
     return None
 
 
-def _resolve_claim_heading(
-    item: pytest.Item,
-    parsed: ClaimMarkData,
-    scrubber: PathScrubber,
-) -> tuple[str, str]:
+def _resolve_claim_heading(item: pytest.Item, parsed: ParsedMark, scrubber: PathScrubber) -> tuple[str, str]:
     raw_doc = inspect.getdoc(getattr(item, "obj", None))
     if parsed.title is not None:
         title = sanitize_heading_text(parsed.title, scrubber)
@@ -412,7 +374,7 @@ def _resolve_claim_heading(
     return title, summary
 
 
-def build_claim_meta(item: pytest.Item, parsed: ClaimMarkData, state: CollectionState) -> ParsedClaimMeta:
+def build_claim_meta(item: pytest.Item, parsed: ParsedMark, state: CollectionState) -> ParsedClaimMeta:
     """Validate and construct immutable claim metadata for a collected claim test."""
     if not parsed.has_mark:
         raise pytest.UsageError(f"Claim test {item.nodeid} under {state.claims_root} must be decorated with @claim")
@@ -482,27 +444,6 @@ def build_claim_meta(item: pytest.Item, parsed: ClaimMarkData, state: Collection
         params=params,
         param_secrets=param_secrets,
     )
-
-
-def extract_first_error_line(report: pytest.TestReport, call: pytest.CallInfo[Any]) -> str | None:
-    """Return a compact single-line summary of the failure or skip reason."""
-    cap = MAX_RAW_CAPTURE_LEN * 4
-    if call.excinfo is not None:
-        exc_type = call.excinfo.typename
-        exc_msg = str(call.excinfo.value).strip()
-        if exc_msg:
-            first_line = exc_msg.splitlines()[0].strip()[:cap]
-            return first_line if exc_type in ("AssertionError", "Skipped") else f"{exc_type}: {first_line}"
-        return exc_type
-    longrepr = report.longrepr
-    if isinstance(longrepr, tuple) and len(longrepr) == 3:
-        return str(longrepr[2]).strip()[:cap]
-    if report.longreprtext:
-        for line in report.longreprtext.splitlines():
-            stripped = line.strip()
-            if stripped:
-                return stripped[:cap]
-    return None
 
 
 def _extract_xfail_message(call: pytest.CallInfo[Any]) -> str:

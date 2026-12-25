@@ -208,6 +208,38 @@ def test_always_fails(opaque: OpaqueFixture, x: int) -> None:
         assert "positive integer violated bound" in text
 
 
+def test_hypothesis_with_failing_subtest_reports_broken_and_scrubs_tmp(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_hyp_sub.py",
+        '''"""Hypothesis Subtest"""
+
+from pathlib import Path
+from hypothesis import HealthCheck, given, settings, strategies as st
+from pytest_claims import claim, record, step
+
+
+@claim(id="HYP-SUB")
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=1)
+@given(x=st.just(1))
+def test_hyp_subtest_fails(subtests, tmp_path: Path, x: int) -> None:
+    """Hypothesis claim with failing subtest is marked broken and scrubs tmp_path."""
+    with step("Ignored inside Hypothesis"):
+        record(ignored=x)
+    with subtests.test("check"):
+        assert False, f"boom at {tmp_path}/data.txt"
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    assert res.ret == pytest.ExitCode.TESTS_FAILED
+    data = json.loads((pytester.path / "claims" / "json" / "hyp-sub.json").read_text(encoding="utf-8"))
+    case = data["claims"][0]["cases"][0]
+    assert case["status"] == "broken"
+    assert case["steps"] == []
+    assert case["records"] == []
+    assert case["reason"] == "boom at <tmp>/data.txt"
+
+
 def test_xdist_sequential_parity_numeric_subclasses_and_lone_surrogates(pytester: pytest.Pytester) -> None:
     write_file(
         pytester.path,
@@ -463,7 +495,7 @@ class TestConsumer:
         with step("Do work"):
             record("Done", secret=_wrap_secret("top-secret-1234"), count=1)
 
-    @claim("List tags claim", id="CONS-02", tags=["typed", "list"])
+    @claim("List tags claim", id="CONS-02", tags=["typed", "list"], status=None)
     def test_list_tags(self) -> None:
         assert True
 
@@ -493,12 +525,19 @@ missing-type-argument = "error"
         ("basedpyright", [sys.executable, "-m", "basedpyright", "--level", "error", "--pythonpath", sys.executable]),
     ]
     for name, base_cmd in checkers:
-        proc = subprocess.run([*base_cmd, str(sample)], capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            [*base_cmd, str(sample)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
         assert proc.returncode == 0, f"{name} failed on valid consumer:\n{proc.stdout}{proc.stderr}"
 
-    bad_sample = tmp_path / "test_bad_record.py"
-    bad_sample.write_text(
-        '''"""Bad Record Type"""
+    bad_combined = tmp_path / "test_bad_combined.py"
+    bad_combined.write_text(
+        '''"""Bad Consumer Types"""
 
 from pytest_claims import claim, record
 
@@ -507,18 +546,10 @@ class CustomObj:
     pass
 
 
-@claim
-def test_bad() -> None:
-    """Should fail type checking."""
+@claim("Bad record")
+def test_bad_record() -> None:
+    """Should reject arbitrary record() object."""
     record(obj=CustomObj())
-''',
-        encoding="utf-8",
-    )
-    bad_tags_sample = tmp_path / "test_bad_tags.py"
-    bad_tags_sample.write_text(
-        '''"""Bad Tags Type"""
-
-from pytest_claims import claim
 
 
 @claim("Bad tags", tags="cli")
@@ -529,10 +560,18 @@ def test_bad_tags() -> None:
         encoding="utf-8",
     )
     for name, base_cmd in checkers:
-        bad_proc = subprocess.run([*base_cmd, str(bad_sample)], capture_output=True, text=True, check=False)
-        assert bad_proc.returncode != 0, f"{name} failed to reject invalid record() object"
-        bad_tags_proc = subprocess.run([*base_cmd, str(bad_tags_sample)], capture_output=True, text=True, check=False)
-        assert bad_tags_proc.returncode != 0, f"{name} failed to reject bare str tags"
+        bad_proc = subprocess.run(
+            [*base_cmd, str(bad_combined)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        output = bad_proc.stdout + bad_proc.stderr
+        assert bad_proc.returncode != 0, f"{name} failed to reject invalid consumer calls"
+        assert "13" in output, f"{name} missed invalid record(obj=CustomObj()) on line 13:\n{output}"
+        assert "16" in output, f"{name} missed invalid tags='cli' on line 16:\n{output}"
 
 
 def test_transitive_tmp_path_wrapper_fixture_is_deterministic(pytester: pytest.Pytester) -> None:

@@ -1,4 +1,4 @@
-"""Confined filesystem validation, ownership pruning, drift checking, and atomic writes."""
+"""Ownership manifest validation, pruning, drift checking, and atomic report sync."""
 
 from __future__ import annotations
 
@@ -7,13 +7,17 @@ import difflib
 import json
 import os
 import re
-import secrets
 import stat
-import tempfile
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Self
 
+from pytest_claims.fs import (
+    DirHandle,
+    confine_subdir,
+    default_file_mode,
+    is_safe_leaf,
+    open_confined_dir,
+    open_pinned_dir,
+)
 from pytest_claims.models import RESERVED_SLUGS, SCHEMA_VERSION, VALID_FORMATS, VALID_SLUG_RE
 
 CONTEXT_MD_REL = "CONTEXT.md"
@@ -24,12 +28,22 @@ MAX_DIFF_LINES = 40
 MAX_INDEX_JSON_BYTES = 1_048_576
 GENERATED_FILE_RE = re.compile(r"\A(?:README\.md|json/index\.json|[a-z0-9-]+\.md|json/[a-z0-9-]+\.json)\Z")
 
-_SUPPORTS_DIR_FD: bool = (
-    os.name != "nt"
-    and hasattr(os, "O_DIRECTORY")
-    and hasattr(os, "O_NOFOLLOW")
-    and all(fn in os.supports_dir_fd for fn in (os.open, os.stat, os.unlink, os.mkdir, os.rmdir))
-)
+__all__ = [
+    "CONTEXT_MD_REL",
+    "GENERATED_FILE_RE",
+    "INDEX_JSON_REL",
+    "INDEX_MD_REL",
+    "JSON_SUBDIR",
+    "MAX_DIFF_LINES",
+    "MAX_INDEX_JSON_BYTES",
+    "SchemaVersionMismatchError",
+    "check_claims_dir",
+    "confine_subdir",
+    "format_check_diff",
+    "has_context_file",
+    "read_owned_files",
+    "write_claims_dir",
+]
 
 
 def _split_rel_name(filename: str) -> tuple[bool, str]:
@@ -39,196 +53,13 @@ def _split_rel_name(filename: str) -> tuple[bool, str]:
     return False, filename
 
 
-def _is_safe_leaf(name: str) -> bool:
-    return bool(name) and name not in (".", "..") and "/" not in name and "\\" not in name
-
-
-@dataclass(slots=True)
-class _DirHandle:
-    """Directory handle pinned via POSIX `dir_fd` when supported, falling back to `Path` ops."""
-
-    path: Path
-    fd: int | None = None
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        self.close()
-
-    def close(self) -> None:
-        if self.fd is not None:
-            fd = self.fd
-            self.fd = None
-            os.close(fd)
-
-    def lstat(self, name: str) -> os.stat_result:
-        if self.fd is not None:
-            return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
-        return os.lstat(self.path / name)
-
-    def is_regular_file(self, name: str) -> bool:
-        if not _is_safe_leaf(name):
-            return False
-        try:
-            st = self.lstat(name)
-        except OSError:
-            return False
-        return not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode)
-
-    def open_subdir(self, name: str, *, create: bool = False) -> _DirHandle | None:
-        sub_path = self.path / name
-        if self.fd is None:
-            return self._open_subdir_path(sub_path, create=create)
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        try:
-            sub_fd = os.open(name, flags, dir_fd=self.fd)
-        except FileNotFoundError:
-            if not create:
-                return None
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(name, dir_fd=self.fd)
-            try:
-                sub_fd = os.open(name, flags, dir_fd=self.fd)
-            except OSError as exc:
-                raise RuntimeError(f"Refusing to traverse symlink or non-directory path: {sub_path}") from exc
-        except OSError as exc:
-            raise RuntimeError(f"Refusing to traverse symlink or non-directory path: {sub_path}") from exc
-        return _DirHandle(path=sub_path, fd=sub_fd)
-
-    def _open_subdir_path(self, sub_path: Path, *, create: bool) -> _DirHandle | None:
-        try:
-            st = os.lstat(sub_path)
-        except FileNotFoundError:
-            if not create:
-                return None
-            sub_path.mkdir(exist_ok=True)
-            st = os.lstat(sub_path)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            raise RuntimeError(f"Refusing to traverse symlink or non-directory path: {sub_path}")
-        return _DirHandle(path=sub_path, fd=None)
-
-    def read_regular_bytes(self, name: str, *, max_bytes: int) -> tuple[bool, bytes | None]:
-        """Read a regular non-symlink file up to `max_bytes`. Returns `(exists, data_or_none_if_oversized)`."""
-        target = self.path / name
-        if self.fd is None and not hasattr(os, "O_NOFOLLOW"):
-            try:
-                pre_st = os.lstat(target)
-            except FileNotFoundError:
-                return False, None
-            if stat.S_ISLNK(pre_st.st_mode) or not stat.S_ISREG(pre_st.st_mode):
-                raise RuntimeError(f"Refusing to read non-regular or symlinked {target}")
-
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        try:
-            raw_fd = os.open(name, flags, dir_fd=self.fd) if self.fd is not None else os.open(target, flags)
-        except FileNotFoundError:
-            return False, None
-        except OSError as exc:
-            raise RuntimeError(f"Refusing to read non-regular or symlinked {target}: {exc}") from exc
-
-        with os.fdopen(raw_fd, "rb") as handle:
-            st = os.fstat(handle.fileno())
-            if not stat.S_ISREG(st.st_mode):
-                raise RuntimeError(f"Refusing to read non-regular file {target}")
-            if st.st_size > max_bytes:
-                return True, None
-            raw_bytes = handle.read(max_bytes + 1)
-        if len(raw_bytes) > max_bytes:
-            return True, None
-        return True, raw_bytes
-
-    def atomic_write_bytes(self, name: str, content: bytes, *, mode: int) -> None:
-        if not _is_safe_leaf(name):
-            raise ValueError(f"Unsafe target filename: {name!r}")
-        if self.fd is not None:
-            self._atomic_write_dir_fd(name, content, mode=mode)
-            return
-        _atomic_write_bytes_path(self.path / name, content, mode=mode)
-
-    def _atomic_write_dir_fd(self, name: str, content: bytes, *, mode: int) -> None:
-        dfd = self.fd
-        if dfd is None:
-            raise RuntimeError("Pinned directory descriptor is closed")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        for _ in range(8):
-            tmp_name = f".pytest-claims-{secrets.token_hex(8)}.tmp"
-            try:
-                tmp_fd = os.open(tmp_name, flags, 0o600, dir_fd=dfd)
-            except FileExistsError:
-                continue
-            replaced = False
-            try:
-                with os.fdopen(tmp_fd, "wb") as handle:
-                    handle.write(content)
-                    handle.flush()
-                    if hasattr(os, "fchmod"):
-                        os.fchmod(handle.fileno(), mode)
-                    os.fsync(handle.fileno())
-                os.replace(tmp_name, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-                replaced = True
-                return
-            finally:
-                if not replaced:
-                    with contextlib.suppress(OSError):
-                        os.unlink(tmp_name, dir_fd=dfd)
-        raise RuntimeError(f"Failed to allocate unique temp file in {self.path}")
-
-    def unlink_regular(self, name: str) -> None:
-        if not self.is_regular_file(name):
-            return
-        if self.fd is not None:
-            os.unlink(name, dir_fd=self.fd)
-            return
-        (self.path / name).unlink()
-
-    def rmdir_if_empty(self, name: str) -> None:
-        try:
-            st = self.lstat(name)
-        except FileNotFoundError:
-            return
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            return
-        with contextlib.suppress(OSError):
-            if self.fd is not None:
-                os.rmdir(name, dir_fd=self.fd)
-            else:
-                (self.path / name).rmdir()
-
-    def fsync(self) -> None:
-        if self.fd is None:
-            _fsync_dir(self.path)
-            return
-        with contextlib.suppress(OSError):
-            os.fsync(self.fd)
-
-
-def _open_pinned_dir(path: Path) -> _DirHandle | None:
-    if not _SUPPORTS_DIR_FD:
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            return None
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            raise RuntimeError(f"--claims-dir must be a regular directory, not a symlink or file: {path}")
-        return _DirHandle(path=path, fd=None)
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    try:
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise RuntimeError(f"--claims-dir must be a regular directory, not a symlink or file: {path}") from exc
-    return _DirHandle(path=path, fd=fd)
-
-
 def _resolve_parent_and_leaf(
-    claims_h: _DirHandle,
-    json_h: _DirHandle | None,
+    claims_h: DirHandle,
+    json_h: DirHandle | None,
     filename: str,
-) -> tuple[_DirHandle | None, str]:
+) -> tuple[DirHandle | None, str]:
     is_json, leaf = _split_rel_name(filename)
-    if not _is_safe_leaf(leaf):
+    if not is_safe_leaf(leaf):
         return None, leaf
     return (json_h if is_json else claims_h), leaf
 
@@ -236,7 +67,7 @@ def _resolve_parent_and_leaf(
 def has_context_file(claims_dir: Path) -> bool:
     """Return True when `<claims_dir>/CONTEXT.md` exists as a regular non-symlink file."""
     try:
-        handle = _open_pinned_dir(claims_dir)
+        handle = open_pinned_dir(claims_dir)
     except (OSError, RuntimeError):
         return False
     if handle is None:
@@ -247,67 +78,6 @@ def has_context_file(claims_dir: Path) -> bool:
 
 class SchemaVersionMismatchError(RuntimeError):
     """Raised when an existing `claims/json/index.json` carries a valid but unsupported `schema_version`."""
-
-
-def _reject_symlink_chain(root: Path, rel_parts: tuple[str, ...], *, option_name: str) -> None:
-    current = root
-    last_idx = len(rel_parts) - 1
-    for idx, part in enumerate(rel_parts):
-        current = current / part
-        try:
-            st = os.lstat(current)
-        except FileNotFoundError:
-            break
-        except NotADirectoryError as exc:
-            raise ValueError(f"{option_name} traverses non-directory component: {current}") from exc
-        if stat.S_ISLNK(st.st_mode):
-            raise ValueError(f"{option_name} must not traverse symlink component: {current}")
-        if idx < last_idx and not stat.S_ISDIR(st.st_mode):
-            raise ValueError(f"{option_name} traverses non-directory component: {current}")
-
-
-def _safe_resolved_home() -> Path | None:
-    try:
-        return Path.home().resolve()
-    except RuntimeError:
-        return None
-
-
-def confine_subdir(rootpath: Path, raw: str | Path, *, option_name: str) -> Path:
-    """Confine a configured path strictly to a non-symlink subdirectory inside `rootpath`."""
-    raw_str = str(raw)
-    if not raw_str.strip() or "\x00" in raw_str:
-        raise ValueError(f"{option_name} must be a non-empty valid path")
-
-    root_resolved = rootpath.resolve()
-    root_lexical = Path(os.path.normpath(str(rootpath)))
-    raw_path = Path(raw_str)
-    if raw_path.is_absolute():
-        raw_lexical = Path(os.path.normpath(str(raw_path)))
-        if raw_lexical.is_relative_to(root_resolved):
-            lexical = raw_lexical
-        elif raw_lexical.is_relative_to(root_lexical):
-            lexical = root_resolved / raw_lexical.relative_to(root_lexical)
-        else:
-            lexical = raw_lexical
-    else:
-        lexical = Path(os.path.normpath(str(root_resolved / raw_path)))
-
-    if not lexical.is_relative_to(root_resolved) or lexical == root_resolved:
-        raise ValueError(
-            f"{option_name} must be a strict subdirectory inside repo root ({root_resolved}), got {raw_str!r}"
-        )
-
-    rel_parts = lexical.relative_to(root_resolved).parts
-    _reject_symlink_chain(root_resolved, rel_parts, option_name=option_name)
-
-    resolved = lexical.resolve()
-    disallowed = {root_resolved, Path("/")}
-    if (home_resolved := _safe_resolved_home()) is not None:
-        disallowed.add(home_resolved)
-    if not resolved.is_relative_to(root_resolved) or resolved in disallowed:
-        raise ValueError(f"{option_name} must resolve strictly inside repo root ({root_resolved}), got {raw_str!r}")
-    return resolved
 
 
 def _validate_generated_filename(name: object, claims_dir: Path, seen_folded: set[str]) -> str:
@@ -372,7 +142,7 @@ def _owned_files_from_modules(
     return owned
 
 
-def _read_owned_files_pinned(claims_h: _DirHandle, json_h: _DirHandle | None) -> set[str]:
+def _read_owned_files_pinned(claims_h: DirHandle, json_h: DirHandle | None) -> set[str]:
     if json_h is None:
         return set()
     index_path = claims_h.path / INDEX_JSON_REL
@@ -392,7 +162,8 @@ def _read_owned_files_pinned(claims_h: _DirHandle, json_h: _DirHandle | None) ->
         raise RuntimeError(f"Unsupported or missing schema_version in {index_path}; refusing to overwrite or prune")
     if version != SCHEMA_VERSION:
         raise SchemaVersionMismatchError(
-            f"Unsupported schema_version {version} in {index_path}; expected {SCHEMA_VERSION}"
+            f"Unsupported schema_version {version} in {index_path}; expected {SCHEMA_VERSION}. "
+            f"Remove generated files in {claims_h.path} and regenerate with --claims."
         )
     raw_modules = parsed.get("modules")
     if not isinstance(raw_modules, list):
@@ -401,10 +172,13 @@ def _read_owned_files_pinned(claims_h: _DirHandle, json_h: _DirHandle | None) ->
     return _owned_files_from_modules(raw_modules, claims_h.path, include_markdown=("markdown" in formats))
 
 
-def read_owned_files(claims_dir: Path) -> set[str]:
-    """Read and strictly validate `claims/json/index.json` to derive owned files without following symlinks."""
-    claims_resolved = claims_dir.resolve()
-    claims_h = _open_pinned_dir(claims_resolved)
+def read_owned_files(claims_dir: Path, *, rootpath: Path | None = None) -> set[str]:
+    """Read and validate `claims/json/index.json` without following leaf symlinks (or parent links with `rootpath`)."""
+    if rootpath is not None:
+        safe_dir = confine_subdir(rootpath, claims_dir, option_name="--claims-dir")
+        claims_h = open_confined_dir(rootpath, safe_dir, create=False)
+    else:
+        claims_h = open_pinned_dir(claims_dir)
     if claims_h is None:
         return set()
     with claims_h:
@@ -415,86 +189,9 @@ def read_owned_files(claims_dir: Path) -> set[str]:
             return _read_owned_files_pinned(claims_h, json_h)
 
 
-def _default_file_mode(dir_handle: _DirHandle) -> int:
-    """Return `0o666 & ~umask` without mutating process-global `os.umask`."""
-    if os.name == "nt":
-        return 0o644
-    status_path = Path("/proc/self/status")
-    with contextlib.suppress(OSError, ValueError):
-        for line in status_path.read_text(encoding="ascii").splitlines():
-            if line.startswith("Umask:"):
-                return 0o666 & ~int(line.split(":", 1)[1].strip(), 8)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    for _ in range(8):
-        probe_name = f".pytest-claims-mode-{secrets.token_hex(8)}"
-        probe_path = dir_handle.path / probe_name
-        created = False
-        try:
-            raw_fd = (
-                os.open(probe_name, flags, 0o666, dir_fd=dir_handle.fd)
-                if dir_handle.fd is not None
-                else os.open(probe_path, flags, 0o666)
-            )
-            created = True
-            try:
-                return stat.S_IMODE(os.fstat(raw_fd).st_mode)
-            finally:
-                os.close(raw_fd)
-        except FileExistsError:
-            continue
-        finally:
-            if created:
-                if dir_handle.fd is not None:
-                    with contextlib.suppress(OSError):
-                        os.unlink(probe_name, dir_fd=dir_handle.fd)
-                else:
-                    probe_path.unlink(missing_ok=True)
-    return 0o644
-
-
-def _fsync_dir(directory: Path) -> None:
-    if os.name == "nt" or not hasattr(os, "O_DIRECTORY"):
-        return
-    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(directory, flags)
-    except OSError:
-        return
-    try:
-        with contextlib.suppress(OSError):
-            os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _atomic_write_bytes_path(target: Path, content: bytes, *, mode: int) -> None:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=target.parent,
-            prefix=".pytest-claims-",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(content)
-            handle.flush()
-            if hasattr(os, "fchmod"):
-                os.fchmod(handle.fileno(), mode)
-            os.fsync(handle.fileno())
-        if not hasattr(os, "fchmod"):
-            tmp_path.chmod(mode)
-        tmp_path.replace(target)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-
-
 def _preflight_targets(
-    claims_h: _DirHandle,
-    json_h: _DirHandle | None,
+    claims_h: DirHandle,
+    json_h: DirHandle | None,
     expected_bytes_by_name: dict[str, bytes],
     owned_before: set[str],
     *,
@@ -509,7 +206,7 @@ def _preflight_targets(
             st = parent_h.lstat(leaf)
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        if stat.S_ISLNK(st.st_mode) or target.is_junction() or not stat.S_ISREG(st.st_mode):
             raise RuntimeError(f"Refusing to overwrite symlink or non-regular file: {target}")
         if filename in owned_before or (allow_untracked_markdown and filename.endswith(".md")):
             continue
@@ -520,7 +217,7 @@ def _preflight_targets(
         raise RuntimeError(f"Refusing to overwrite pre-existing unowned file: {target}")
 
 
-def _prune_stale_files(claims_h: _DirHandle, json_h: _DirHandle | None, stale_names: set[str]) -> None:
+def _prune_stale_files(claims_h: DirHandle, json_h: DirHandle | None, stale_names: set[str]) -> None:
     for stale in sorted(stale_names, key=lambda name: (name == INDEX_JSON_REL, name)):
         parent_h, leaf = _resolve_parent_and_leaf(claims_h, json_h, stale)
         if parent_h is None:
@@ -529,8 +226,8 @@ def _prune_stale_files(claims_h: _DirHandle, json_h: _DirHandle | None, stale_na
 
 
 def _write_validated_files(
-    claims_h: _DirHandle,
-    json_h: _DirHandle | None,
+    claims_h: DirHandle,
+    json_h: DirHandle | None,
     validated_names: set[str],
     encoded_files: dict[str, bytes],
     *,
@@ -571,7 +268,7 @@ def format_check_diff(diffs_by_file: list[tuple[str, str, str]], *, max_lines: i
 
 
 def _check_single_claim_file(
-    parent_h: _DirHandle | None,
+    parent_h: DirHandle | None,
     leaf: str,
     filename: str,
     expected_str: str,
@@ -602,7 +299,7 @@ def check_claims_dir(
 ) -> tuple[list[str], str]:
     """Verify existing claims directory matches rendered files without writing to disk, returning `(diffs, unified_diff)`."""
     safe_dir = confine_subdir(rootpath, claims_dir, option_name="--claims-dir")
-    claims_h = _open_pinned_dir(safe_dir)
+    claims_h = open_confined_dir(rootpath, safe_dir, create=False)
 
     seen_folded: set[str] = set()
     validated_names = {_validate_generated_filename(name, safe_dir, seen_folded) for name in files}
@@ -614,10 +311,7 @@ def check_claims_dir(
         stack.enter_context(claims_h)
         json_sub = claims_h.open_subdir(JSON_SUBDIR, create=False)
         json_h = stack.enter_context(json_sub) if json_sub is not None else None
-        try:
-            owned_before = _read_owned_files_pinned(claims_h, json_h)
-        except SchemaVersionMismatchError:
-            return [f"outdated: {INDEX_JSON_REL}"], ""
+        owned_before = _read_owned_files_pinned(claims_h, json_h)
         allow_untracked_markdown = (not has_json) and (not owned_before)
         expected_by_name = {name: files[name].encode("utf-8") for name in validated_names}
         _preflight_targets(
@@ -644,20 +338,6 @@ def check_claims_dir(
         return diffs, format_check_diff(diff_pairs) if diff_pairs else ""
 
 
-def _ensure_regular_claims_dir(safe_dir: Path) -> _DirHandle:
-    existing = _open_pinned_dir(safe_dir)
-    if existing is not None:
-        return existing
-    try:
-        safe_dir.mkdir(parents=True, exist_ok=True)
-    except (FileExistsError, NotADirectoryError) as exc:
-        raise RuntimeError(f"--claims-dir must be a regular directory, not a file: {safe_dir}") from exc
-    created = _open_pinned_dir(safe_dir)
-    if created is None:
-        raise RuntimeError(f"--claims-dir could not be opened after creation: {safe_dir}")
-    return created
-
-
 def write_claims_dir(
     claims_dir: Path,
     rootpath: Path,
@@ -668,7 +348,10 @@ def write_claims_dir(
     """Atomically write generated claims files in crash-safe order and prune stale owned files."""
     safe_dir = confine_subdir(rootpath, claims_dir, option_name="--claims-dir")
     encoded_files: dict[str, bytes] = {name: content.encode("utf-8") for name, content in files.items()}
-    with _ensure_regular_claims_dir(safe_dir) as claims_h:
+    claims_h = open_confined_dir(rootpath, safe_dir, create=True)
+    if claims_h is None:
+        raise RuntimeError(f"--claims-dir could not be opened after creation: {safe_dir}")
+    with claims_h:
         json_h = claims_h.open_subdir(JSON_SUBDIR, create=False)
         try:
             owned_before = _read_owned_files_pinned(claims_h, json_h)
@@ -678,7 +361,7 @@ def write_claims_dir(
             _preflight_targets(
                 claims_h, json_h, encoded_files, owned_before, allow_untracked_markdown=allow_untracked_markdown
             )
-            file_mode = _default_file_mode(claims_h)
+            file_mode = default_file_mode(claims_h)
 
             # 1. Prune stale files first while existing json/index.json still records ownership.
             _prune_stale_files(claims_h, json_h, owned_before - validated_names)

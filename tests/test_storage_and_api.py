@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -18,8 +18,7 @@ from pytest_claims.api import (
     reset_collector,
     step,
 )
-from pytest_claims.models import SCHEMA_VERSION
-from pytest_claims.sanitize import TRUNCATION_MARKER, PathScrubber
+from pytest_claims.models import SCHEMA_VERSION, ClaimWireMeta, PhasePayload
 from pytest_claims.storage import (
     INDEX_JSON_REL,
     INDEX_MD_REL,
@@ -32,6 +31,7 @@ from pytest_claims.storage import (
     read_owned_files,
     write_claims_dir,
 )
+from pytest_claims.text import TRUNCATION_MARKER, PathScrubber
 from pytest_claims.worker import CallCollector
 
 
@@ -222,16 +222,24 @@ def test_write_and_check_claims_dir_lifecycle_pruning_diffs_and_guards(tmp_path:
     crlf_diffs, _ = check_claims_dir(claims_dir, root, beta_files)
     assert "outdated: beta.md" in crlf_diffs
 
-    # Non-UTF-8 drift on disk and schema_version mismatch both surface as outdated without crashing.
+    # Non-UTF-8 drift on disk surfaces as outdated without crashing.
     (claims_dir / "beta.md").write_bytes(b"\xff\xfe")
     diffs, _ = check_claims_dir(claims_dir, root, beta_files)
     assert "outdated: beta.md" in diffs
 
+    # Unsupported schema_version fails closed on both check and write with a reset hint.
     (claims_dir / INDEX_JSON_REL).write_text(
         json.dumps({"schema_version": SCHEMA_VERSION + 1, "modules": []}),
         encoding="utf-8",
     )
-    assert check_claims_dir(claims_dir, root, beta_files) == ([f"outdated: {INDEX_JSON_REL}"], "")
+    with pytest.raises(
+        SchemaVersionMismatchError, match=r"Unsupported schema_version.*Remove generated files.*--claims"
+    ):
+        check_claims_dir(claims_dir, root, beta_files)
+    with pytest.raises(
+        SchemaVersionMismatchError, match=r"Unsupported schema_version.*Remove generated files.*--claims"
+    ):
+        write_claims_dir(claims_dir, root, beta_files)
 
     # Truncated diff formatting respects max_lines.
     big_diff = format_check_diff(
@@ -474,9 +482,9 @@ def test_api_claim_validation_and_collector_step_record_caps(tmp_path: Path) -> 
 
 
 def test_storage_dir_fd_pinning_resists_subdir_symlink_swap(tmp_path: Path) -> None:
-    from pytest_claims import storage
+    from pytest_claims import fs
 
-    if not storage._SUPPORTS_DIR_FD:
+    if not fs.SUPPORTS_DIR_FD:
         pytest.skip("POSIX dir_fd not supported on this platform")
 
     claims_dir = tmp_path / "claims"
@@ -489,7 +497,7 @@ def test_storage_dir_fd_pinning_resists_subdir_symlink_swap(tmp_path: Path) -> N
     outside_index.write_text('{"keep": true}\n', encoding="utf-8")
 
     moved_json = tmp_path / "moved_json"
-    claims_h = storage._open_pinned_dir(claims_dir)
+    claims_h = fs.open_pinned_dir(claims_dir)
     assert claims_h is not None
     with claims_h:
         json_h = claims_h.open_subdir("json", create=False)
@@ -508,9 +516,9 @@ def test_storage_dir_fd_pinning_resists_subdir_symlink_swap(tmp_path: Path) -> N
 
 
 def test_storage_path_fallback_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from pytest_claims import storage
+    from pytest_claims import fs
 
-    monkeypatch.setattr(storage, "_SUPPORTS_DIR_FD", False)
+    monkeypatch.setattr(fs, "SUPPORTS_DIR_FD", False)
     root = tmp_path / "repo"
     root.mkdir()
     claims_dir = root / "claims"
@@ -530,3 +538,116 @@ def test_storage_path_fallback_lifecycle(tmp_path: Path, monkeypatch: pytest.Mon
     write_claims_dir(claims_dir, root, md_only_files, has_json=False)
     assert not (claims_dir / "json").exists()
     assert (claims_dir / "zeta.md").read_text(encoding="utf-8") == "# Zeta\n"
+
+
+def test_read_owned_files_rejects_symlink_dir_and_windows_junctions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pytest_claims import fs
+
+    outside = tmp_path / "outside_claims"
+    (outside / "json").mkdir(parents=True)
+    (outside / "json" / "index.json").write_text(_valid_index_json([]), encoding="utf-8")
+    sym_claims = tmp_path / "sym_claims"
+    sym_claims.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="symlink"):
+        read_owned_files(sym_claims)
+
+    # With rootpath supplied, read_owned_files also rejects symlinked parent segments.
+    parent_root = tmp_path / "p_root"
+    parent_root.mkdir()
+    (parent_root / "sym_parent").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        read_owned_files(parent_root / "sym_parent" / "sub", rootpath=parent_root)
+
+    # Simulate Windows NTFS junctions across confine_subdir, open_pinned_dir, open_subdir, and rmdir_if_empty.
+    monkeypatch.setattr(fs, "SUPPORTS_DIR_FD", False)
+    root = tmp_path / "repo"
+    (root / "claims" / "json").mkdir(parents=True)
+    (root / "claims" / "json" / "index.json").write_text(_valid_index_json([]), encoding="utf-8")
+    junction_targets = {root / "claims" / "json", root / "j_claims"}
+    (root / "j_claims").mkdir()
+    orig_is_junction = Path.is_junction
+
+    def _fake_is_junction(self: Path) -> bool:
+        return self in junction_targets or orig_is_junction(self)
+
+    monkeypatch.setattr(Path, "is_junction", _fake_is_junction)
+    with pytest.raises(ValueError, match="symlink"):
+        confine_subdir(root, "j_claims", option_name="--claims-dir")
+    with pytest.raises(RuntimeError, match="symlink"):
+        fs.open_pinned_dir(root / "j_claims")
+    with pytest.raises(RuntimeError, match="symlink"):
+        read_owned_files(root / "claims")
+    claims_h = fs.open_pinned_dir(root / "claims")
+    assert claims_h is not None
+    with claims_h:
+        claims_h.rmdir_if_empty("json")
+    assert (root / "claims" / "json").exists()
+
+
+def test_nested_claims_dir_open_confined_dir_and_worker_path_guards(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from pytest_claims import fs
+    from pytest_claims.worker import _coerce_path_value, extract_cached_tmp_path
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    nested = root / "docs" / "nested" / "claims"
+    write_claims_dir(
+        nested,
+        root,
+        {
+            INDEX_JSON_REL: _valid_index_json([{"slug": "a", "markdown": "a.md", "json": "json/a.json"}]),
+            INDEX_MD_REL: "# Claims\n",
+            "a.md": "# A\n",
+            "json/a.json": '{"slug": "a"}\n',
+        },
+    )
+    handle = fs.open_confined_dir(root, nested, create=False)
+    assert handle is not None
+    with handle:
+        assert handle.is_regular_file("a.md")
+
+    class BytesPath:
+        def __fspath__(self) -> bytes:
+            return b"/tmp/bytes-path"
+
+    assert _coerce_path_value(BytesPath()) is None
+    fake_item = SimpleNamespace(
+        funcargs={},
+        _fixtureinfo=SimpleNamespace(name2fixturedefs={"tmp_path": "not-a-sequence", "tmpdir": []}),
+    )
+    assert extract_cached_tmp_path(cast(Any, fake_item)) is None
+
+
+def test_wire_meta_and_phase_payload_round_trip_and_validation() -> None:
+    raw_meta: dict[str, object] = {
+        "base_declared_status": "implemented",
+        "claim_id": "WIRE-1",
+        "declared_status": "todo",
+        "id_explicit": True,
+        "is_parametrized": True,
+        "module_description": "Desc",
+        "module_title": "Mod",
+        "params": [["mode", "fast"]],
+        "qualname": "test_wire",
+        "section": None,
+        "section_description": "",
+        "slug": "mod",
+        "source": {"path": "tests/claims/test_mod.py"},
+        "summary": "Summary",
+        "tags": ["wire"],
+        "title": "Wire Title",
+    }
+    meta = ClaimWireMeta.from_dict(raw_meta)
+    assert meta.to_dict() == raw_meta
+    payload = PhasePayload(when="call", status="todo", reason="wip", meta=meta)
+    assert PhasePayload.from_dict(payload.to_dict()) == payload
+
+    with pytest.raises(ValueError, match="Invalid claim status"):
+        PhasePayload.from_dict({"when": "call", "status": "bogus"})
+    with pytest.raises(ValueError, match="Invalid declared claim status"):
+        ClaimWireMeta.from_dict({**raw_meta, "declared_status": "bogus"})

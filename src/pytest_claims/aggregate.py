@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import cast
 
 from pytest_claims.markdown import compute_module_claim_anchors
 from pytest_claims.models import (
@@ -13,18 +12,16 @@ from pytest_claims.models import (
     CaseRecord,
     ClaimRecord,
     ClaimStatus,
-    DeclaredStatus,
+    ClaimWireMeta,
     IndexReport,
     ModuleReport,
     ModuleSummary,
     OpenItem,
     OutputFormat,
     RecordEntry,
-    SourceLocation,
     StatusCounts,
     StepRecord,
     TagSummary,
-    coerce_json_value,
     worst_status,
 )
 
@@ -35,7 +32,7 @@ MAX_CASES_PER_CLAIM = 100
 class NodeExecution:
     """Aggregated per-node execution payload collected across setup, call, and teardown phases."""
 
-    meta: Mapping[str, object] | None = None
+    meta: ClaimWireMeta | None = None
     statuses: list[ClaimStatus] = field(default_factory=list)
     steps: tuple[StepRecord, ...] = ()
     records: tuple[RecordEntry, ...] = ()
@@ -72,39 +69,31 @@ def _group_executions_by_owner(
     grouped_claims: dict[tuple[str, str], list[NodeExecution]] = {}
     id_owners: dict[str, tuple[str, str]] = {}
     for node_exec in executions.values():
-        if node_exec.meta is None:
-            continue
         meta = node_exec.meta
-        source_obj = meta.get("source")
-        source_path = str(source_obj["path"]) if isinstance(source_obj, Mapping) else str(meta["slug"])
-        owner_key = (source_path, str(meta["qualname"]))
-        claim_id = str(meta["claim_id"])
-        if claim_id in id_owners and id_owners[claim_id] != owner_key:
-            raise ValueError(f"Duplicate claim ID {claim_id!r} shared by {id_owners[claim_id]} and {owner_key}")
-        id_owners[claim_id] = owner_key
+        if meta is None:
+            continue
+        source_path = meta.source.path if meta.source is not None else meta.slug
+        owner_key = (source_path, meta.qualname)
+        if meta.claim_id in id_owners and id_owners[meta.claim_id] != owner_key:
+            raise ValueError(
+                f"Duplicate claim ID {meta.claim_id!r} shared by {id_owners[meta.claim_id]} and {owner_key}"
+            )
+        id_owners[meta.claim_id] = owner_key
         grouped_claims.setdefault(owner_key, []).append(node_exec)
     return grouped_claims
-
-
-def _extract_case_params(meta: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
-    raw_params = meta.get("params")
-    if not isinstance(raw_params, list):
-        return ()
-    return tuple((str(pair[0]), pair[1]) for pair in raw_params if isinstance(pair, (list, tuple)) and len(pair) == 2)
 
 
 def _build_claim_record(
     owner_key: tuple[str, str],
     owner_execs: list[NodeExecution],
 ) -> tuple[str, str, str, ClaimRecord] | None:
-    paired: list[tuple[CaseRecord, Mapping[str, object]]] = []
+    paired: list[tuple[CaseRecord, ClaimWireMeta]] = []
     for ex in owner_execs:
         if ex.meta is None:
             continue
-        params = tuple((k, coerce_json_value(v)) for k, v in _extract_case_params(ex.meta))
         case = CaseRecord(
-            params=params,
-            status=worst_status(ex.statuses or ["implemented"]),
+            params=ex.meta.params,
+            status=worst_status(ex.statuses or ("implemented",)),
             steps=ex.steps,
             records=ex.records,
             reason=ex.reason,
@@ -115,20 +104,9 @@ def _build_claim_record(
     paired.sort(key=lambda pair: case_sort_key(pair[0]))
     all_cases = [pair[0] for pair in paired]
     meta = paired[0][1]
-    expected_sig = (
-        str(meta["claim_id"]),
-        str(meta["title"]),
-        str(meta["summary"]),
-        str(meta["section"]) if meta.get("section") is not None else None,
-    )
+    expected_sig = (meta.claim_id, meta.title, meta.summary, meta.section)
     for _, other_meta in paired[1:]:
-        other_sig = (
-            str(other_meta["claim_id"]),
-            str(other_meta["title"]),
-            str(other_meta["summary"]),
-            str(other_meta["section"]) if other_meta.get("section") is not None else None,
-        )
-        if other_sig != expected_sig:
+        if (other_meta.claim_id, other_meta.title, other_meta.summary, other_meta.section) != expected_sig:
             raise ValueError(f"Conflicting per-case claim metadata for {owner_key}")
 
     claim_status = worst_status(case.status for case in all_cases)
@@ -141,34 +119,24 @@ def _build_claim_record(
     else:
         bounded_cases = tuple(all_cases)
 
-    tag_set: set[str] = set()
-    for _, ex_meta in paired:
-        raw_tags = ex_meta.get("tags")
-        if isinstance(raw_tags, list):
-            tag_set.update(str(tag) for tag in raw_tags)
-    all_tags = tuple(sorted(tag_set))
-    raw_source = meta.get("source")
-    source = SourceLocation.from_dict(raw_source if isinstance(raw_source, Mapping) else None)
-    raw_declared = str(meta.get("base_declared_status", meta["declared_status"]))
-    declared = cast(DeclaredStatus, raw_declared)
-    section_val = str(meta["section"]) if meta.get("section") is not None else None
+    all_tags = tuple(sorted({tag for _, ex_meta in paired for tag in ex_meta.tags}))
     claim_record = ClaimRecord(
-        id=str(meta["claim_id"]),
-        id_explicit=bool(meta.get("id_explicit")),
-        title=str(meta["title"]),
-        summary=str(meta["summary"]),
-        section=section_val,
-        section_description=str(meta.get("section_description", "")),
-        declared_status=declared,
+        id=meta.claim_id,
+        id_explicit=meta.id_explicit,
+        title=meta.title,
+        summary=meta.summary,
+        section=meta.section,
+        section_description=meta.section_description,
+        declared_status=meta.base_declared_status,
         status=claim_status,
         tags=all_tags,
-        source=source,
-        qualname=str(meta["qualname"]),
-        is_parametrized=bool(meta.get("is_parametrized")),
+        source=meta.source,
+        qualname=meta.qualname,
+        is_parametrized=meta.is_parametrized,
         cases=bounded_cases,
         omitted_cases=omitted_cases,
     )
-    return str(meta["slug"]), str(meta["module_title"]), str(meta["module_description"]), claim_record
+    return meta.slug, meta.module_title, meta.module_description, claim_record
 
 
 def _collect_open_items(modules: Sequence[ModuleReport]) -> tuple[OpenItem, ...]:
@@ -208,9 +176,8 @@ def _collect_tag_summaries(modules: Sequence[ModuleReport]) -> tuple[TagSummary,
 
 
 def _build_index_report(modules: Sequence[ModuleReport], *, formats: tuple[OutputFormat, ...]) -> IndexReport:
-    all_statuses = [c.status for mod in modules for c in mod.claims]
     return IndexReport(
-        counts=StatusCounts.from_statuses(all_statuses),
+        counts=StatusCounts.from_statuses(c.status for mod in modules for c in mod.claims),
         modules=tuple(
             ModuleSummary(
                 slug=m.slug,

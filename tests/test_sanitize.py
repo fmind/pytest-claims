@@ -19,20 +19,25 @@ from pytest_claims.markdown import (
     format_code_span,
     sanitize_markdown_body,
 )
-from pytest_claims.sanitize import (
+from pytest_claims.redaction import (
     REDACTED_PLACEHOLDER,
+    harvest_secrets,
+    is_sensitive_key,
+    sanitize_single_line,
+    scrub_secrets,
+    should_mask_entry,
+)
+from pytest_claims.sanitize import (
+    normalize_parametrize_value,
+    normalize_record_value,
+    scrub_json_value,
+)
+from pytest_claims.text import (
+    MAX_RAW_CAPTURE_LEN,
     PathScrubber,
     derive_claim_id,
     derive_module_slug,
-    harvest_secrets,
-    is_sensitive_key,
-    normalize_parametrize_value,
-    normalize_record_value,
     sanitize_docstring,
-    sanitize_single_line,
-    scrub_json_value,
-    scrub_secrets,
-    should_mask_entry,
     split_pep257_docstring,
     strip_unsafe_unicode,
 )
@@ -478,8 +483,6 @@ def test_custom_basetemp_outside_tmpdir_does_not_corrupt_unrelated_paths(tmp_pat
 
 
 def test_bytes_secrets_and_long_secret_truncation_order(tmp_path: Path) -> None:
-    from pytest_claims.sanitize import MAX_RAW_CAPTURE_LEN
-
     scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
     secrets: set[str] = set()
     val = normalize_record_value(b"sk-live-bytes-9999", scrubber, force_mask=True, secret_sink=secrets)
@@ -646,8 +649,6 @@ def test_unicode_obfuscated_sensitive_keys_are_redacted_and_harvested(tmp_path: 
 
 
 def test_oversized_single_line_secret_scrubbed_across_raw_capture_truncation(tmp_path: Path) -> None:
-    from pytest_claims.sanitize import MAX_RAW_CAPTURE_LEN
-
     scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
     big_secret = "S" * MAX_RAW_CAPTURE_LEN
     secrets: set[str] = set()
@@ -689,33 +690,38 @@ def test_render_source_label_strips_unsafe_unicode_and_newlines() -> None:
 
 def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_ids() -> None:
     from pytest_claims.aggregate import NodeExecution, build_reports
+    from pytest_claims.models import ClaimWireMeta
 
-    meta_a = {
-        "base_declared_status": "implemented",
-        "claim_id": "MOD-A",
-        "declared_status": "implemented",
-        "id_explicit": True,
-        "is_parametrized": False,
-        "module_description": "First paragraph.\n\nSecond paragraph.",
-        "module_title": "Module",
-        "params": [],
-        "qualname": "test_a",
-        "section": None,
-        "section_description": "",
-        "slug": "mod",
-        "source": {"path": "tests/claims/test_mod.py"},
-        "summary": "",
-        "tags": ["core"],
-        "title": "Claim A",
-    }
-    meta_b = {
-        **meta_a,
-        "claim_id": "MOD-B",
-        "qualname": "test_b",
-        "title": "Claim B",
-        "declared_status": "todo",
-        "base_declared_status": "todo",
-    }
+    meta_a = ClaimWireMeta.from_dict(
+        {
+            "base_declared_status": "implemented",
+            "claim_id": "MOD-A",
+            "declared_status": "implemented",
+            "id_explicit": True,
+            "is_parametrized": False,
+            "module_description": "First paragraph.\n\nSecond paragraph.",
+            "module_title": "Module",
+            "params": [],
+            "qualname": "test_a",
+            "section": None,
+            "section_description": "",
+            "slug": "mod",
+            "source": {"path": "tests/claims/test_mod.py"},
+            "summary": "",
+            "tags": ["core"],
+            "title": "Claim A",
+        }
+    )
+    meta_b = ClaimWireMeta.from_dict(
+        {
+            **meta_a.to_dict(),
+            "claim_id": "MOD-B",
+            "qualname": "test_b",
+            "title": "Claim B",
+            "declared_status": "todo",
+            "base_declared_status": "todo",
+        }
+    )
     modules, index = build_reports(
         {
             "tests/claims/test_mod.py::test_b": NodeExecution(meta=meta_b, statuses=["todo"], reason="planned"),
@@ -728,7 +734,7 @@ def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_i
     assert len(index.open_items) == 1
     assert index.open_items[0].claim_id == "MOD-B"
 
-    dup_meta = {**meta_a, "qualname": "test_dup"}
+    dup_meta = ClaimWireMeta.from_dict({**meta_a.to_dict(), "qualname": "test_dup"})
     with pytest.raises(ValueError, match="Duplicate claim ID 'MOD-A'"):
         build_reports(
             {
@@ -815,3 +821,134 @@ def test_record_and_harvest_accept_general_sequences_and_reject_bytes(tmp_path: 
     assert isinstance(norm_lazy, list)
     assert len(norm_lazy) == 33
     assert norm_lazy[-1] == "... [truncated]"
+
+
+def test_ellipsis_suffix_quote_ascii_json_status_suffix_and_namedtuple_regressions(tmp_path: Path) -> None:
+    import typing
+
+    from _pytest._io.saferepr import saferepr
+
+    scrubber = PathScrubber(rootpath=tmp_path)
+
+    # 1. Ellipsis-suffix secret leak (saferepr hides secret prefix, leaves raw suffix after ...).
+    jwt_val = "eyJhbGciOiJSUzI1NiJ9." + ("A" * 70) + "." + ("B" * 70)
+    body = '{"request_id": "' + ("0" * 95) + '", "token": "' + jwt_val + '"}'
+    secrets: set[str] = set()
+    normalize_record_value(masked(jwt_val), scrubber, secret_sink=secrets)
+    scrubbed_sr = sanitize_single_line(f"assert {saferepr(body)} == '{{}}'", scrubber, secret_values=secrets)
+    assert "BBBBBBBBBB" not in scrubbed_sr
+    assert "***" in scrubbed_sr
+
+    # Short 4-7 char prefix + ellipsis + suffix replaces the short prefix as well.
+    short_prefix_err = f"bad {jwt_val[:6]}...{jwt_val[-24:]} end"
+    assert sanitize_single_line(short_prefix_err, scrubber, secret_values=secrets) == "bad *** end"
+
+    # Repeated-char ellipsis suffix is redacted in linear time (including multi-ellipsis & 4-dot runs).
+    rep_secret = "B" * 4096
+    rep_suffix = "..." + ("B" * 100) + "X"
+    assert scrub_secrets(rep_suffix, {rep_secret}) == "...***X"
+    rep_miss = "...X" + ("B" * 7)
+    assert scrub_secrets(rep_miss, {rep_secret}) == rep_miss
+
+    dos_secret = "ABCDEFGH" + ("Z" * 4088)
+    dos_body = ("..." + "ABCDEFGH") * 1480 + "ZZZZZZZZ"
+    assert scrub_secrets(dos_body, {dos_secret}) == ("..." + "ABCDEFGH") * 1479 + "...***"
+
+    dotted_jwt = "eyJhbGciOiJSUzI1NiJ9." + ("A" * 70) + "." + ("B" * 40)
+    plain_token = "A" * 30 + "S" * 16
+    assert scrub_secrets("prefix...." + ("B" * 20), {dotted_jwt}) == "prefix....***"
+    assert scrub_secrets("err...." + ("S" * 16), {plain_token}) == "err....***"
+    # 4-dot ellipsis immediately after a >=16-char prefix must still redact the trailing secret suffix.
+    assert (
+        scrub_secrets("assert 'eyJhbGciOiJSUzI1NiJ9...." + ("B" * 20) + "' == 'x'", {dotted_jwt})
+        == "assert '***' == 'x'"
+    )
+    # Repeating 16KB prefix + non-matching tail must complete in linear time (no O(N^2) tail scan).
+    long_rep = ("A" * 16383) + "Z"
+    long_body = ("A" * 16) + "..." + ("A" * 16365)
+    assert scrub_secrets(long_body, {long_rep}) == "******"
+
+    # Double-escaped ASCII JSON, backslash, tab, non-ASCII single-quote, and non-ASCII double-quote secrets.
+    for sample in ('a"b-9999', "pw\\1234-9999", "p\ttab-9999", "p'äss-8888", 'p"äss-7777'):
+        sink: set[str] = set()
+        normalize_record_value(masked(sample), scrubber, secret_sink=sink)
+        for ensure_ascii in (True, False):
+            rendered = f"assert {saferepr(json.dumps({'k': sample}, ensure_ascii=ensure_ascii))} == '{{}}'"
+            cleaned_rendered = sanitize_single_line(rendered, scrubber, secret_values=sink)
+            assert "***" in cleaned_rendered, (sample, ensure_ascii, cleaned_rendered)
+            for fragment in ("9999", "8888", "7777"):
+                if fragment in sample:
+                    assert fragment not in cleaned_rendered, (sample, ensure_ascii, cleaned_rendered)
+
+    # 2. Single-quote escaping, double-quote escaping, and ASCII JSON escaping.
+    pw_single = "p'ass'word-9999"
+    s_single: set[str] = set()
+    normalize_record_value(masked(pw_single), scrubber, secret_sink=s_single)
+    single_payload = json.dumps({"password": pw_single})
+    err_single = f"assert {saferepr(single_payload)} == '{{}}'"
+    assert "word-9999" not in sanitize_single_line(err_single, scrubber, secret_values=s_single)
+
+    pw_double = 'p"ass"word-8888'
+    s_double: set[str] = set()
+    normalize_record_value(masked(pw_double), scrubber, secret_sink=s_double)
+    double_payload = f"password='{pw_double}'"
+    err_double = f"assert {saferepr(double_payload)} == ''"
+    assert "word-8888" not in sanitize_single_line(err_double, scrubber, secret_values=s_double)
+
+    pw_uni = "pässwörd-9999"
+    s_uni: set[str] = set()
+    normalize_record_value(masked(pw_uni), scrubber, secret_sink=s_uni)
+    err_uni = f"assert {saferepr(json.dumps({'password': pw_uni}))} == '{{}}'"
+    assert "9999" not in sanitize_single_line(err_uni, scrubber, secret_values=s_uni)
+    assert "u00e4" not in sanitize_single_line(err_uni, scrubber, secret_values=s_uni)
+
+    # 3. `-status` metadata suffix is not mangled to `statu`.
+    for key in ("auth_status", "session_status", "token_status"):
+        assert is_sensitive_key(key) is False
+        assert should_mask_entry(key, "expired") is False
+
+    # 4. Relative basetemp is ignored; Windows case_insensitive matches differing case.
+    rel_scrubber = PathScrubber(rootpath=tmp_path, basetemp=Path("out"))
+    assert rel_scrubber.scrub("Time out handling") == "Time out handling"
+    win_root = Path(r"C:\Users\Alice\repo")
+    win_scrubber = PathScrubber(rootpath=tmp_path, raw_rootpath=win_root, case_insensitive=True)
+    assert win_scrubber.scrub(r"c:\users\alice\repo\tests\a.py") == r"tests\a.py"
+    sharp_s_scrubber = PathScrubber(rootpath=tmp_path, raw_rootpath=Path(r"C:\Users\Weiß\repo"), case_insensitive=True)
+    assert sharp_s_scrubber.scrub(r"c:\users\weiß\repo\tests\a.py") == r"tests\a.py"
+
+    # 5. Container headings, bare #, and container tilde fences are neutralized in Markdown.
+    hostile_md = "> ## Overview\n\n- # Fake Claim\n\n> Heading\n> ===\n\n#\n\n> ~~~\n> code\n\n- ~~~\n  code\n  ~~~"
+    cleaned_md = sanitize_markdown_body(sanitize_docstring(hostile_md, scrubber))
+    assert "> \\## Overview" in cleaned_md
+    assert "- \\# Fake Claim" in cleaned_md
+    assert "> \\===" in cleaned_md
+    assert "\n\\#\n" in cleaned_md
+    assert "> \\~\\~\\~" in cleaned_md
+    assert "- \\~\\~\\~" in cleaned_md
+
+    # 6. NamedTuple sensitive fields are masked and harvested across record, parametrize, and direct harvest.
+    class AuthCase(typing.NamedTuple):
+        user: str
+        api_key: str
+
+    nt_val = AuthCase("alice", "synth-nt-key-1234")
+    nt_rec_secrets: set[str] = set()
+    assert normalize_record_value(nt_val, scrubber, secret_sink=nt_rec_secrets) == ["alice", "***"]
+    assert "synth-nt-key-1234" in nt_rec_secrets
+
+    nt_param_secrets: set[str] = set()
+    ok, param_norm = normalize_parametrize_value(nt_val, scrubber, secret_sink=nt_param_secrets)
+    assert ok is True
+    assert param_norm == ["alice", "***"]
+    assert "synth-nt-key-1234" in nt_param_secrets
+
+    nt_harvest: set[str] = set()
+    harvest_secrets(nt_val, nt_harvest)
+    assert "synth-nt-key-1234" in nt_harvest
+
+    # 7. AbstractSet ordering is invariant to raw temp path prefixes.
+    scrubber_a = PathScrubber(rootpath=tmp_path / "repo", test_tmp=tmp_path / "zzz_tmp")
+    scrubber_b = PathScrubber(rootpath=tmp_path / "repo", test_tmp=tmp_path / "aaa_tmp")
+    set_a = {tmp_path / "zzz_tmp" / "b.txt", Path("m.txt")}
+    set_b = {tmp_path / "aaa_tmp" / "b.txt", Path("m.txt")}
+    assert normalize_record_value(set_a, scrubber_a) == normalize_record_value(set_b, scrubber_b)

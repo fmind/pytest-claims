@@ -84,10 +84,13 @@ def test_ok() -> None:
     assert True
 ''',
     )
-    for bad_flag in ("--claims-dir=out", "--claims-root=tests/claims", "--claims-draft"):
+    for bad_flag in ("--claims-dir=out", "--claims-root=tests/claims"):
         res = pytester.runpytest("tests/claims", bad_flag)
         assert res.ret == pytest.ExitCode.USAGE_ERROR
         assert "requires --claims, --claims-check, or --claims-preview" in res.stderr.str()
+    res_draft = pytester.runpytest("tests/claims", "--claims-draft")
+    assert res_draft.ret == pytest.ExitCode.USAGE_ERROR
+    assert "requires --claims or --claims-check" in res_draft.stderr.str()
 
 
 def test_missing_claim_decorator_missing_docstrings_and_empty_sanitized_headings_fail(
@@ -681,6 +684,7 @@ def pytest_runtest_protocol(item, nextitem):
     item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
     s1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_setup(item=item), when="setup")
     assert s1.excinfo is None
+    item.ihook.pytest_runtest_makereport(item=item, call=s1)
     c1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_call(item=item), when="call")
     assert c1.excinfo is not None
     c2 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_call(item=item), when="call")
@@ -868,3 +872,119 @@ def test_steady() -> None:
     data = json.loads((pytester.path / "claims" / "json" / "call-retry.json").read_text(encoding="utf-8"))
     assert [c["id"] for c in data["claims"]] == ["CRETRY-1", "CRETRY-2"]
     assert all(c["status"] == "implemented" for c in data["claims"])
+
+
+def test_rerun_setup_failure_does_not_leak_attempt1_collector_secrets(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/conftest.py",
+        """from _pytest.runner import CallInfo
+
+
+def pytest_runtest_protocol(item, nextitem):
+    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+    s1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_setup(item=item), when="setup")
+    rep_s1 = item.ihook.pytest_runtest_makereport(item=item, call=s1)
+    rep_s1.outcome = "rerun"
+    item.ihook.pytest_runtest_logreport(report=rep_s1)
+    c1 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_call(item=item), when="call")
+    rep_c1 = item.ihook.pytest_runtest_makereport(item=item, call=c1)
+    rep_c1.outcome = "rerun"
+    item.ihook.pytest_runtest_logreport(report=rep_c1)
+
+    # Attempt 2 fails in setup without running attempt 1 teardown.
+    s2 = CallInfo.from_call(
+        lambda: (_ for _ in ()).throw(RuntimeError("boom attempt1-word-9999")),
+        when="setup",
+    )
+    rep_s2 = item.ihook.pytest_runtest_makereport(item=item, call=s2)
+    assert rep_s2.failed
+    item.ihook.pytest_runtest_logreport(report=rep_s2)
+    t2 = CallInfo.from_call(lambda: item.ihook.pytest_runtest_teardown(item=item, nextitem=nextitem), when="teardown")
+    rep_t2 = item.ihook.pytest_runtest_makereport(item=item, call=t2)
+    item.ihook.pytest_runtest_logreport(report=rep_t2)
+    item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+    return True
+""",
+    )
+    write_file(
+        pytester.path,
+        "tests/claims/test_setup_retry.py",
+        '''"""Setup Retry"""
+
+import pytest
+from pytest_claims import claim, record
+
+@pytest.fixture
+def flaky_setup() -> None:
+    return None
+
+
+@claim(id="SRETRY-1")
+def test_setup_fails_on_retry(flaky_setup: None) -> None:
+    """Attempt 1 secret does not scrub attempt 2 setup error."""
+    record(token="attempt1-word-9999")
+    assert False
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    assert res.ret == pytest.ExitCode.TESTS_FAILED
+    data = json.loads((pytester.path / "claims" / "json" / "setup-retry.json").read_text(encoding="utf-8"))
+    reason = data["claims"][0]["cases"][0]["reason"]
+    assert reason == "RuntimeError: boom attempt1-word-9999"
+
+
+def test_real_pytest_rerunfailures_integration(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_real_retry.py",
+        '''"""Real Retry"""
+
+from pathlib import Path
+
+import pytest
+from pytest_claims import claim, record, step
+
+
+@claim(id="REAL-RETRY-01")
+@pytest.mark.parametrize("echo", ["real-retry-secret-9999"])
+def test_passes_on_real_rerun(echo: str) -> None:
+    """Fails on attempt 1 and passes on attempt 2 under pytest-rerunfailures."""
+    counter = Path(__file__).resolve().parents[2] / "attempt.txt"
+    attempt = int(counter.read_text(encoding="utf-8")) + 1 if counter.exists() else 1
+    counter.write_text(str(attempt), encoding="utf-8")
+    if attempt == 1:
+        with step("Attempt 1 failed"):
+            record(attempt=1)
+        raise AssertionError("transient failure attempt 1")
+    with step("Attempt 2 succeeded"):
+        record(attempt=2, token="real-retry-secret-9999")
+    assert echo
+''',
+    )
+    junit = pytester.path / "real-retry.xml"
+    res = pytester.runpytest("tests/claims", "--claims", "--reruns", "1", f"--junitxml={junit}")
+    out = res.stdout.str()
+    assert res.ret == pytest.ExitCode.OK, out + res.stderr.str()
+    assert "1 rerun" in out, out
+
+    md = (pytester.path / "claims" / "real-retry.md").read_text(encoding="utf-8")
+    raw_json = (pytester.path / "claims" / "json" / "real-retry.json").read_text(encoding="utf-8")
+    junit_props = "\n".join(re.findall(r'name="pytest_claims" value="([^"]*)"', junit.read_text(encoding="utf-8")))
+    assert junit_props
+    assert "'when':" in junit_props
+    for leaked in ("real-retry-secret-9999", "Attempt 1 failed", "transient failure attempt 1"):
+        assert leaked not in md
+        assert leaked not in raw_json
+        assert leaked not in junit_props
+
+    data = json.loads(raw_json)
+    claim_obj = data["claims"][0]
+    assert claim_obj["id"] == "REAL-RETRY-01"
+    assert claim_obj["status"] == "implemented"
+    case = claim_obj["cases"][0]
+    assert case["reason"] is None
+    assert case["steps"] == [{"status": "passed", "title": "Attempt 2 succeeded"}]
+    rec_map = {r["key"]: r["value"] for r in case["records"] if "key" in r}
+    assert rec_map["attempt"] == 2
+    assert rec_map["token"] == "***"  # noqa: S105 # redaction placeholder assertion, not a password

@@ -53,6 +53,10 @@ def test_skipped_broken_teardown_and_per_case_todo(write_project: WriteProject, 
                 "def test_skipped() -> None:\n"
                 '    """Declared skipped claim."""\n'
                 "    raise AssertionError\n\n"
+                '@claim(id="ST-FAIL")\n'
+                "def test_assertion_failure() -> None:\n"
+                '    """Active claim failing with an assertion."""\n'
+                '    assert 1 == 2, "assertion mismatch"\n\n'
                 "@pytest.fixture\n"
                 "def broken_teardown():\n"
                 "    yield\n"
@@ -79,10 +83,12 @@ def test_skipped_broken_teardown_and_per_case_todo(write_project: WriteProject, 
         index_data = json.loads((project / "claims" / "json" / "index.json").read_text(encoding="utf-8"))
         by_id = {c["id"]: c for c in data["claims"]}
         assert by_id["ST-SKIP"]["status"] == "skipped"
+        assert by_id["ST-FAIL"]["status"] == "broken"
+        assert "assertion mismatch" in by_id["ST-FAIL"]["cases"][0]["reason"]
         assert by_id["ST-TD"]["status"] == "broken"
         assert by_id["ST-PARAM"]["status"] == "todo"
         open_ids = [item["id"] for item in index_data["open_items"]]
-        assert open_ids == ["ST-TD", "ST-PARAM"]
+        assert open_ids == ["ST-FAIL", "ST-TD", "ST-PARAM"]
 
     record(verified_states=["skipped", "broken", "todo"])
 

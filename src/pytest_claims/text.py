@@ -23,6 +23,7 @@ _HTML_COMMENT_RE = re.compile(r"<!--.*?-->|<!--.*", re.DOTALL)
 _PYTEST_TEMP_SUFFIX_RE = re.compile(
     r"<tmp>(?:/|\\|\\\\)pytest-of-[^/\\\s\"'<>]+(?:(?:/|\\|\\\\)pytest-(?:current|\d+))?(?:(?:/|\\|\\\\)popen-gw\d+)?"
 )
+_WINDOWS_ABS_RE = re.compile(r"\A(?:[A-Za-z]:[/\\]|\\\\)")
 
 __all__ = [
     "CAMEL_BOUNDARY_RE",
@@ -34,6 +35,7 @@ __all__ = [
     "derive_claim_id",
     "derive_module_slug",
     "has_unsafe_unicode",
+    "safe_home",
     "sanitize_docstring",
     "sanitize_heading_text",
     "split_pep257_docstring",
@@ -43,17 +45,30 @@ __all__ = [
 ]
 
 
-def _safe_home() -> Path | None:
+def _is_absolute_any_os(path: Path) -> bool:
+    return path.is_absolute() or bool(_WINDOWS_ABS_RE.match(str(path)))
+
+
+def safe_home() -> Path | None:
+    """Return the current user's home directory, or `None` when unavailable."""
     try:
         return Path.home()
     except RuntimeError:
         return None
 
 
+def _path_forms(path: Path) -> list[Path]:
+    if not _is_absolute_any_os(path):
+        return []
+    return [path, path.resolve()] if path.is_absolute() else [path]
+
+
 def _collect_basetemp_ancestors(basetemp: Path, tmp_roots: set[Path], protected: set[Path]) -> list[Path]:
+    if not _is_absolute_any_os(basetemp):
+        return []
     non_root_tmp = [r for r in tmp_roots if r != Path("/")]
     forms: list[Path] = []
-    for base in (basetemp, basetemp.resolve()):
+    for base in _path_forms(basetemp):
         forms.append(base)
         if any(base.is_relative_to(root) and base != root for root in non_root_tmp):
             current = base.parent
@@ -79,6 +94,8 @@ def _path_string_variants(path: Path) -> list[str]:
 
 
 def _collect_cwd_forms(root_resolved: Path, cwd: Path | None) -> list[Path]:
+    if cwd is not None and not _is_absolute_any_os(cwd):
+        return []
     base_cwd = cwd or Path.cwd()
     resolved_cwd = base_cwd.resolve()
     if resolved_cwd != root_resolved:
@@ -100,12 +117,13 @@ def _collect_tmp_forms(
     test_tmp: Path | None,
     protected: set[Path],
 ) -> list[Path]:
-    tmp_roots = {tmp_root, tmp_root.resolve(), Path("/")}
-    tmp_forms: list[Path] = [tmp_root, tmp_root.resolve()]
+    tmp_root_forms = _path_forms(tmp_root)
+    tmp_roots = {*tmp_root_forms, Path("/")}
+    tmp_forms: list[Path] = list(tmp_root_forms)
     if basetemp is not None:
         tmp_forms.extend(_collect_basetemp_ancestors(basetemp, tmp_roots, protected))
     if test_tmp is not None:
-        tmp_forms.extend([test_tmp, test_tmp.resolve()])
+        tmp_forms.extend(_path_forms(test_tmp))
     return tmp_forms
 
 
@@ -122,35 +140,42 @@ class PathScrubber:
         basetemp: Path | None = None,
         tmpdir: Path | None = None,
         test_tmp: Path | None = None,
+        case_insensitive: bool = os.name == "nt",
     ) -> None:
         """Build a prefix scrubber for repository, home, and pytest temporary paths."""
+        self._case_insensitive = case_insensitive
+        root_forms = _path_forms(rootpath)
         root_resolved = rootpath.resolve()
         cwd_forms = _collect_cwd_forms(root_resolved, cwd)
-        home_dir = home if home is not None else _safe_home()
-        protected = {Path("/"), rootpath, root_resolved}
-        if home_dir is not None:
-            protected.update({home_dir, home_dir.resolve()})
+        home_dir = home if home is not None else safe_home()
+        home_forms = _path_forms(home_dir) if home_dir is not None else []
+        protected = {Path("/"), *root_forms, *home_forms}
         tmp_forms = _collect_tmp_forms(tmpdir or Path(tempfile.gettempdir()), basetemp, test_tmp, protected)
 
         entries: list[tuple[Path, str, str]] = [
-            (rootpath, "", "."),
-            (root_resolved, "", "."),
-            *((p, "", ".") for p in ([raw_rootpath] if raw_rootpath is not None else [])),
+            *((p, "", ".") for p in root_forms),
+            *((p, "", ".") for p in (_path_forms(raw_rootpath) if raw_rootpath is not None else ())),
             *((p, "", ".") for p in cwd_forms),
-            *((p, "~/", "~") for p in ([home_dir, home_dir.resolve()] if home_dir is not None else [])),
+            *((p, "~/", "~") for p in home_forms),
             *((p, "<tmp>/", "<tmp>") for p in tmp_forms),
         ]
         candidates: dict[str, tuple[str, str]] = {}
+        pattern_raws: list[str] = []
         for path, prefix_repl, bare_repl in entries:
             for raw in _path_string_variants(path):
-                candidates.setdefault(raw, (prefix_repl, bare_repl))
+                key = raw.lower() if case_insensitive else raw
+                if key not in candidates:
+                    candidates[key] = (prefix_repl, bare_repl)
+                    pattern_raws.append(raw)
 
-        self._repls = candidates
-        if candidates:
-            ordered = sorted(candidates, key=len, reverse=True)
+        self._repls: dict[str, tuple[str, str]] = candidates
+        if pattern_raws:
+            ordered = sorted(pattern_raws, key=len, reverse=True)
             joined = "|".join(re.escape(raw) for raw in ordered)
+            flags = re.IGNORECASE if case_insensitive else 0
             self._pattern: re.Pattern[str] | None = re.compile(
-                rf"(?<![A-Za-z0-9._-])({joined})(?:(\\\\|[/\\])|(?=$|[^A-Za-z0-9._/\\-]))"
+                rf"(?<![A-Za-z0-9._-])({joined})(?:(\\\\|[/\\])|(?=$|[^A-Za-z0-9._/\\-]))",
+                flags,
             )
         else:
             self._pattern = None
@@ -161,7 +186,12 @@ class PathScrubber:
             return text
         result = text
         if self._pattern is not None:
-            result = self._pattern.sub(lambda m: self._repls[m.group(1)][0 if m.group(2) else 1], result)
+            result = self._pattern.sub(
+                lambda m: self._repls[m.group(1).lower() if self._case_insensitive else m.group(1)][
+                    0 if m.group(2) else 1
+                ],
+                result,
+            )
         return _PYTEST_TEMP_SUFFIX_RE.sub("<tmp>", result)
 
 
@@ -294,7 +324,11 @@ def derive_claim_id(module_slug: str, func_name: str, *, class_name: str | None 
     else:
         combined = body
 
-    claim_id = combined if combined == prefix or combined.startswith(f"{prefix}-") else f"{prefix}-{combined}"
+    claim_id = (
+        combined
+        if combined == prefix or combined.startswith(f"{prefix}-")
+        else (f"{prefix}-{combined}" if combined else prefix)
+    )
     if not VALID_ID_RE.fullmatch(claim_id):
         raise ValueError(f"Derived claim ID {claim_id!r} exceeds bounds or contains invalid characters")
     return claim_id

@@ -9,6 +9,7 @@ import json
 from typing import TYPE_CHECKING
 
 from pytest_claims import claim, record, step
+from tests.helpers import snapshot_tree
 
 if TYPE_CHECKING:
     from tests.claims.conftest import CopyFixture, RunPytest, WriteProject
@@ -188,29 +189,17 @@ class TestDeterminism:
         with step("Generate reports sequentially under two random seeds"):
             seq_a = run_pytest(project, "tests/claims", "--claims", "--randomly-seed=10")
             assert seq_a.returncode == 0, seq_a.stdout + seq_a.stderr
-            snap_seq_a = {
-                p.relative_to(project / "claims").as_posix(): p.read_text(encoding="utf-8")
-                for p in sorted((project / "claims").rglob("*"))
-                if p.is_file()
-            }
+            snap_seq_a = snapshot_tree(project / "claims")
 
             seq_b = run_pytest(project, "tests/claims", "--claims", "--randomly-seed=20")
             assert seq_b.returncode == 0, seq_b.stdout + seq_b.stderr
-            snap_seq_b = {
-                p.relative_to(project / "claims").as_posix(): p.read_text(encoding="utf-8")
-                for p in sorted((project / "claims").rglob("*"))
-                if p.is_file()
-            }
+            snap_seq_b = snapshot_tree(project / "claims")
             assert snap_seq_a == snap_seq_b
 
         with step("Generate reports with 2 xdist workers and verify byte-for-byte parity with sequential output"):
             par = run_pytest(project, "tests/claims", "--claims", "-n", "2", "--randomly-seed=30")
             assert par.returncode == 0, par.stdout + par.stderr
-            snap_par = {
-                p.relative_to(project / "claims").as_posix(): p.read_text(encoding="utf-8")
-                for p in sorted((project / "claims").rglob("*"))
-                if p.is_file()
-            }
+            snap_par = snapshot_tree(project / "claims")
             assert snap_par == snap_seq_a
 
         record(seeds_compared=3, workers_compared=[0, 2])

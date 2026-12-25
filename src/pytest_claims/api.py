@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import enum
-import importlib
-import re
 import threading
 from collections.abc import Callable, Generator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -12,18 +10,16 @@ from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, cast, overload, override
+from typing import TYPE_CHECKING, Protocol, cast, overload, override
+
+from pytest_claims.models import CLAIM_MARKER, DECLARED_STATUSES, VALID_ID_RE, DeclaredStatus
 
 if TYPE_CHECKING:
     import pytest
 
-CLAIM_MARKER = "claims"
 MAX_STEPS_PER_CASE = 100
 MAX_STEP_DEPTH = 8
 MAX_RECORDS_PER_CASE = 50
-
-_DECLARED_STATUSES: frozenset[str] = frozenset({"implemented", "todo", "skipped"})
-_VALID_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +33,6 @@ class MaskedValue:
         return "masked('***')"
 
 
-type DeclaredStatus = Literal["implemented", "todo", "skipped"]
 type RecordScalar = bool | int | float | str | Path | MaskedValue | enum.Enum | None
 type RecordValue = RecordScalar | Sequence[RecordValue] | AbstractSet[RecordScalar] | Mapping[str, RecordValue]
 
@@ -47,12 +42,15 @@ class ActiveCollector(Protocol):
 
     def add_record_text(self, value: object) -> None:
         """Record a positional note on the active claim."""
+        ...
 
     def add_record_kw(self, key: str, value: object) -> None:
         """Record a keyword fact on the active claim."""
+        ...
 
     def enter_step(self, title: str) -> AbstractContextManager[None]:
         """Return a context manager tracking a nested execution step."""
+        ...
 
 
 _ACTIVE_COLLECTOR: ContextVar[ActiveCollector | None] = ContextVar("pytest_claims_collector", default=None)
@@ -91,7 +89,7 @@ def claim(
     title: str | None = None,
     *,
     id: str | None = None,
-    status: DeclaredStatus = "implemented",
+    status: DeclaredStatus | None = None,
     reason: str | None = None,
     tags: tuple[str, ...] | list[str] = (),
 ) -> pytest.MarkDecorator: ...
@@ -106,16 +104,18 @@ def claim(
     tags: tuple[str, ...] | list[str] = (),
 ) -> pytest.MarkDecorator | Callable[..., object]:
     """Annotate a claim test (`@claim`, `@claim()`, or `@claim('Title', id=..., status=..., tags=...)`)."""
-    pytest_mod = importlib.import_module("pytest")
-    mark_factory = cast("Callable[..., pytest.MarkDecorator]", getattr(pytest_mod.mark, CLAIM_MARKER))
+    import pytest  # noqa: PLC0415 # keep bare package import free of pytest startup cost
+
+    mark_factory = cast("Callable[..., pytest.MarkDecorator]", getattr(pytest.mark, CLAIM_MARKER))
     if callable(title):
         if id is not None or status is not None or reason is not None or tags:
             raise ValueError("@claim cannot combine a decorated callable with keyword arguments")
-        return mark_factory(title=None, id=None, status=None, reason=None, tags=())(title)
-    if status is not None and status not in _DECLARED_STATUSES:
+        decorated: Callable[..., object] = mark_factory(title=None, id=None, status=None, reason=None, tags=())(title)
+        return decorated
+    if status is not None and status not in DECLARED_STATUSES:
         raise ValueError(f"Invalid claim status {status!r}; expected one of: implemented, todo, skipped")
-    if id is not None and not _VALID_ID_RE.fullmatch(id):
-        raise ValueError(f"Invalid claim id {id!r}; must match {_VALID_ID_RE.pattern}")
+    if id is not None and not VALID_ID_RE.fullmatch(id):
+        raise ValueError(f"Invalid claim id {id!r}; must match {VALID_ID_RE.pattern}")
     return mark_factory(title=title, id=id, status=status, reason=reason, tags=tags)
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pytest_claims import claim, record, step
+from tests.helpers import snapshot_tree
 
 if TYPE_CHECKING:
     from tests.claims.conftest import CopyFixture, RunPytest, WriteProject
@@ -60,21 +61,13 @@ def test_partial_runs_never_write_and_fail_check_mode(copy_fixture: CopyFixture,
 
     with step("Generate baseline reports for all claims"):
         assert run_pytest(project, "tests/claims", "--claims").returncode == 0
-        before = {
-            p.relative_to(project / "claims").as_posix(): p.read_text(encoding="utf-8")
-            for p in sorted((project / "claims").rglob("*"))
-            if p.is_file()
-        }
+        before = snapshot_tree(project / "claims")
 
     with step("Verify filtered -k run preserves reports under --claims and fails under --claims-check"):
         filtered = run_pytest(project, "tests/claims", "--claims", "-k", "test_first")
         assert filtered.returncode == 0
         assert "skipped writing reports" in filtered.stdout
-        after = {
-            p.relative_to(project / "claims").as_posix(): p.read_text(encoding="utf-8")
-            for p in sorted((project / "claims").rglob("*"))
-            if p.is_file()
-        }
+        after = snapshot_tree(project / "claims")
         assert after == before
 
         partial_check = run_pytest(project, "tests/claims", "--claims-check", "-k", "test_first")

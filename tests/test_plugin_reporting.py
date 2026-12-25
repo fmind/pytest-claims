@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
-from pytest_claims import schema_path
+from pytest_claims import SCHEMA_VERSION, schema_path
 from tests.helpers import assert_dprint_clean, assert_matches_v1_schema, snapshot_tree, write_file
 
 
@@ -699,3 +699,36 @@ def test_readme_quickstart_executes_and_matches_generated_markdown(pytester: pyt
         assert res.ret == expected, f"README command failed ({args}): {res.stdout.str()}\n{res.stderr.str()}"
 
     assert_dprint_clean(pytester.path)
+
+
+def test_schema_version_mismatch_fails_closed_on_check_and_write(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_version.py",
+        '''"""Version Check"""
+
+from pytest_claims import claim
+
+
+@claim(id="VER-01")
+def test_version_guard() -> None:
+    """Valid claim written before schema version mismatch."""
+    assert True
+''',
+    )
+    gen = pytester.runpytest("tests/claims", "--claims")
+    assert gen.ret == pytest.ExitCode.OK, gen.stdout.str() + gen.stderr.str()
+
+    index_path = pytester.path / "claims" / "json" / "index.json"
+    tampered = json.dumps({"schema_version": SCHEMA_VERSION + 1, "modules": []})
+    index_path.write_text(tampered, encoding="utf-8")
+    before = snapshot_tree(pytester.path / "claims")
+
+    for flag in ("--claims-check", "--claims"):
+        res = pytester.runpytest("tests/claims", flag)
+        out = res.stdout.str()
+        assert res.ret == pytest.ExitCode.TESTS_FAILED, out
+        assert "Unsupported schema_version" in out, out
+        assert "Remove generated files" in out, out
+        assert "outdated: json/index.json" not in out, out
+        assert snapshot_tree(pytester.path / "claims") == before
