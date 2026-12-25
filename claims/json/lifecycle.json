@@ -183,7 +183,7 @@
     "total": 4
   },
   "description": "Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "lifecycle",
   "title": "Lifecycle"
 }

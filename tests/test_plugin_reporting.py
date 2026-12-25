@@ -10,7 +10,7 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
 from pytest_claims import SCHEMA_VERSION, schema_path
-from tests.helpers import assert_dprint_clean, assert_matches_v1_schema, snapshot_tree, write_file
+from tests.helpers import assert_dprint_clean, assert_matches_v2_schema, snapshot_tree, write_file
 
 
 def test_convention_first_nested_modules_tags_schema_and_dprint_parity(pytester: pytest.Pytester) -> None:
@@ -90,16 +90,16 @@ def test_jwt_expiry() -> None:
     api_auth_md = (claims_dir / "api-auth.md").read_text(encoding="utf-8")
     api_auth_json = json.loads((claims_dir / "json" / "api-auth.json").read_text(encoding="utf-8"))
 
-    assert_matches_v1_schema(index_json, kind="index")
-    assert_matches_v1_schema(rbac_json, kind="module")
-    assert_matches_v1_schema(api_auth_json, kind="module")
+    assert_matches_v2_schema(index_json, kind="index")
+    assert_matches_v2_schema(rbac_json, kind="module")
+    assert_matches_v2_schema(api_auth_json, kind="module")
 
     assert index_json["counts"] == {"broken": 0, "implemented": 2, "skipped": 0, "todo": 1, "total": 3}
+    assert index_json["markdown"] is True
     assert [m["slug"] for m in index_json["modules"]] == ["api-auth", "rbac"]
     assert index_json["modules"][1]["summary"] == "Role-based access control rules for admins and editors."
     assert index_json["open_items"] == [
         {
-            "anchor": "roles-inherit-permissions-from-parent-roles",
             "id": "RBAC-HIERARCHY-ROLE-INHERITANCE",
             "id_explicit": False,
             "module_slug": "rbac",
@@ -331,7 +331,7 @@ def test_help() -> None:
     chk.assert_outcomes(passed=1)
 
 
-def test_claims_formats_markdown_only_json_only_switching_and_validation(pytester: pytest.Pytester) -> None:
+def test_claims_markdown_toggle_and_pruning(pytester: pytest.Pytester) -> None:
     write_file(
         pytester.path,
         "tests/claims/test_fmt.py",
@@ -342,85 +342,39 @@ from pytest_claims import claim
 
 @claim(id="FMT-01", tags=("fmt",))
 def test_fmt_claim() -> None:
-    """Renders cleanly across format subsets."""
+    """Renders cleanly with Markdown enabled or disabled."""
     assert True
 ''',
     )
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_formats = ["markdown"]
-""",
-    )
-
-    # Markdown-only mode writes README.md + fmt.md with no claims/json/ folder and succeeds on re-runs and checks.
-    md1 = pytester.runpytest("tests/claims", "--claims")
-    md1.assert_outcomes(passed=1)
-    assert (pytester.path / "claims" / "README.md").exists()
-    assert (pytester.path / "claims" / "fmt.md").exists()
-    assert not (pytester.path / "claims" / "json").exists()
-
-    md2 = pytester.runpytest("tests/claims", "--claims")
-    md2.assert_outcomes(passed=1)
-    md_chk = pytester.runpytest("tests/claims", "--claims-check")
-    md_chk.assert_outcomes(passed=1)
-
-    # Switch to dual format: writes both Markdown and json/.
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_formats = ["markdown", "json"]
-""",
-    )
+    write_file(pytester.path, "pyproject.toml", "[tool.pytest]\nclaims_markdown = true\n")
     both = pytester.runpytest("tests/claims", "--claims")
     both.assert_outcomes(passed=1)
+    assert (pytester.path / "claims" / "README.md").exists()
+    assert (pytester.path / "claims" / "fmt.md").exists()
     assert (pytester.path / "claims" / "json" / "index.json").exists()
     assert (pytester.path / "claims" / "json" / "fmt.json").exists()
 
-    # Switch to json-only: prunes owned .md files while keeping json/.
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_formats = ["json"]
-""",
-    )
+    # Disable Markdown: prunes owned .md files while keeping json/index.json and module JSON.
+    write_file(pytester.path, "pyproject.toml", "[tool.pytest]\nclaims_markdown = false\n")
     json_only = pytester.runpytest("tests/claims", "--claims")
     json_only.assert_outcomes(passed=1)
     assert not (pytester.path / "claims" / "README.md").exists()
     assert not (pytester.path / "claims" / "fmt.md").exists()
-    assert (pytester.path / "claims" / "json" / "index.json").exists()
     idx = json.loads((pytester.path / "claims" / "json" / "index.json").read_text(encoding="utf-8"))
-    assert_matches_v1_schema(idx, kind="index")
-    assert idx["formats"] == ["json"]
+    assert_matches_v2_schema(idx, kind="index")
+    assert idx["markdown"] is False
     assert "markdown" not in idx["modules"][0]
+    pytester.runpytest("tests/claims", "--claims-check").assert_outcomes(passed=1)
 
-    # Switch back to markdown-only: prunes json/ files and removes empty claims/json/ directory.
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_formats = ["markdown"]
-""",
-    )
-    back_md = pytester.runpytest("tests/claims", "--claims")
-    back_md.assert_outcomes(passed=1)
+    # Re-enable Markdown: regenerates README.md + fmt.md cleanly without manual cleanup.
+    write_file(pytester.path, "pyproject.toml", "[tool.pytest]\nclaims_markdown = true\n")
+    back_both = pytester.runpytest("tests/claims", "--claims")
+    back_both.assert_outcomes(passed=1)
     assert (pytester.path / "claims" / "README.md").exists()
-    assert not (pytester.path / "claims" / "json").exists()
-
-    # Invalid format fails fast with UsageError.
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_formats = ["xml"]
-""",
-    )
-    bad = pytester.runpytest("tests/claims", "--claims")
-    assert bad.ret == pytest.ExitCode.USAGE_ERROR
-    assert "Invalid claims_formats" in bad.stderr.str()
+    assert (pytester.path / "claims" / "fmt.md").exists()
+    idx_back = json.loads((pytester.path / "claims" / "json" / "index.json").read_text(encoding="utf-8"))
+    assert idx_back["markdown"] is True
+    assert idx_back["modules"][0]["markdown"] == "fmt.md"
 
 
 def test_marker_selection_and_claims_preview_partial_runs(pytester: pytest.Pytester) -> None:
@@ -479,7 +433,7 @@ def test_sso() -> None:
         assert bad.ret == pytest.ExitCode.USAGE_ERROR
 
 
-def test_schema_path_returns_packaged_v1_schema() -> None:
+def test_schema_path_returns_packaged_v2_schema() -> None:
     path = schema_path()
     assert path.is_file()
     parsed = json.loads(path.read_text(encoding="utf-8"))
@@ -496,7 +450,7 @@ def test_schema_path_returns_packaged_v1_schema() -> None:
                 "claims": [],
                 "counts": {"broken": 0, "implemented": 0, "skipped": 0, "todo": 0, "total": 0},
                 "description": "",
-                "schema_version": 1,
+                "schema_version": 2,
                 "slug": "INVALID SLUG!",
                 "title": "Bad",
             }
@@ -683,8 +637,8 @@ def test_readme_quickstart_executes_and_matches_generated_markdown(pytester: pyt
 
     index_data = json.loads((pytester.path / "claims" / "json" / "index.json").read_text(encoding="utf-8"))
     rbac_data = json.loads((pytester.path / "claims" / "json" / "rbac.json").read_text(encoding="utf-8"))
-    assert_matches_v1_schema(index_data, kind="index")
-    assert_matches_v1_schema(rbac_data, kind="module")
+    assert_matches_v2_schema(index_data, kind="index")
+    assert_matches_v2_schema(rbac_data, kind="module")
 
     for args in (
         ("--claims-check",),
@@ -734,25 +688,92 @@ def test_version_guard() -> None:
         assert snapshot_tree(pytester.path / "claims") == before
 
 
-def test_claims_formats_comma_separated_override(pytester: pytest.Pytester) -> None:
+def test_preview_json_bare_positional_and_invalid_format(pytester: pytest.Pytester) -> None:
     write_file(
         pytester.path,
-        "tests/claims/test_comma.py",
-        '''"""Comma Formats"""
+        "tests/claims/test_preview_cli.py",
+        '''"""Preview CLI"""
 
 from pytest_claims import claim
 
 
-@claim(id="FMT-COMMA")
-def test_comma_override() -> None:
-    """Supports comma-separated -o claims_formats overrides."""
+@claim(id="PREV-1")
+def test_preview_item() -> None:
+    """Preview item claim."""
     assert True
 ''',
     )
-    res = pytester.runpytest("tests/claims", "--claims", "-o", "claims_formats=markdown,json")
-    res.assert_outcomes(passed=1)
-    assert (pytester.path / "claims" / "README.md").exists()
-    assert (pytester.path / "claims" / "json" / "index.json").exists()
+    bare = pytester.runpytest("--claims-preview", "tests/claims/test_preview_cli.py")
+    bare.assert_outcomes(passed=1)
+    assert "--- preview: preview-cli.md ---" in bare.stdout.str()
+    assert not (pytester.path / "claims").exists()
+
+    as_json = pytester.runpytest("--claims-preview=json", "tests/claims/test_preview_cli.py")
+    as_json.assert_outcomes(passed=1)
+    assert "--- preview: json/preview-cli.json ---" in as_json.stdout.str()
+    assert '"schema_version": 2' in as_json.stdout.str()
+    assert not (pytester.path / "claims").exists()
+
+    invalid = pytester.runpytest("--claims-preview=xml", "tests/claims/test_preview_cli.py")
+    assert invalid.ret == pytest.ExitCode.USAGE_ERROR
+    assert "Invalid --claims-preview format" in invalid.stderr.str()
+
+
+def test_structured_parametrize_and_case_id_rendering(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_struct_params.py",
+        '''"""Structured Params"""
+
+from pathlib import Path
+import pytest
+from pytest_claims import claim, record
+
+
+class OpaqueCase:
+    def __init__(self, label: str) -> None:
+        self.label = label
+
+
+@claim(id="STRUCT-DICT")
+@pytest.mark.parametrize(
+    ("payload", "cfg"),
+    [
+        ({"role": "admin"}, Path("a.toml")),
+        ({"role": "guest"}, Path("b.toml")),
+    ],
+    ids=["admin", "guest"],
+)
+def test_dict_and_path_params(payload: dict[str, str], cfg: Path) -> None:
+    """Preserves dicts, paths, and case_id in JSON reports."""
+    record(role=payload["role"], cfg=cfg)
+    assert payload["role"] in {"admin", "guest"}
+
+
+@claim(id="STRUCT-OPAQUE")
+@pytest.mark.parametrize("obj", [OpaqueCase("first"), OpaqueCase("second")], ids=["first", "second"])
+def test_opaque_params_use_case_id(obj: OpaqueCase) -> None:
+    """Shows explicit case_id column when opaque params are omitted."""
+    record(label=obj.label)
+    assert obj.label in {"first", "second"}
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    res.assert_outcomes(passed=4)
+    data = json.loads((pytester.path / "claims" / "json" / "struct-params.json").read_text(encoding="utf-8"))
+    assert_matches_v2_schema(data, kind="module")
+    by_id = {c["id"]: c for c in data["claims"]}
+    dict_cases = by_id["STRUCT-DICT"]["cases"]
+    assert [c["case_id"] for c in dict_cases] == ["admin", "guest"]
+    assert dict_cases[0]["params"]["payload"] == {"role": "admin"}
+    assert dict_cases[0]["params"]["cfg"] == "a.toml"
+    opaque_cases = by_id["STRUCT-OPAQUE"]["cases"]
+    assert [c["case_id"] for c in opaque_cases] == ["first", "second"]
+    md = (pytester.path / "claims" / "struct-params.md").read_text(encoding="utf-8")
+    assert "| Case" in md
+    assert "`first`" in md
+    assert "`second`" in md
+    assert_dprint_clean(pytester.path)
 
 
 def test_heading_underscores_stars_and_tildes_keep_valid_anchors(pytester: pytest.Pytester) -> None:
@@ -792,7 +813,7 @@ def test_anchor_escaping() -> None:
 
 
 def test_json_only_preview_preserves_open_item_anchors(pytester: pytest.Pytester) -> None:
-    write_file(pytester.path, "pyproject.toml", '[tool.pytest]\nclaims_formats = ["json"]\n')
+    write_file(pytester.path, "pyproject.toml", "[tool.pytest]\nclaims_markdown = false\n")
     write_file(
         pytester.path,
         "tests/claims/test_one.py",
@@ -824,3 +845,33 @@ def test_two() -> None:
     res = pytester.runpytest("tests/claims", "--claims-preview")
     assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
     assert "(two.md#two-1-second-planned-claim)" in res.stdout.str()
+
+    res_upper = pytester.runpytest("tests/claims", "--claims-preview", "JSON")
+    assert res_upper.ret == pytest.ExitCode.OK, res_upper.stdout.str() + res_upper.stderr.str()
+    assert "--- preview: json/index.json ---" in res_upper.stdout.str()
+
+
+def test_case_column_shown_on_display_string_collision(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_collide.py",
+        '''"""Collision Module"""
+
+import pytest
+from pytest_claims import claim
+
+
+@claim(id="COL-1")
+@pytest.mark.parametrize("flag", [True, "true"], ids=["as-bool", "as-str"])
+def test_display_collision(flag: object) -> None:
+    """Case column disambiguates rows whose formatted values collide."""
+    assert flag in (True, "true")
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
+    md = (pytester.path / "claims" / "collide.md").read_text(encoding="utf-8")
+    header_line = next(line for line in md.splitlines() if line.startswith("| Case"))
+    assert [cell.strip() for cell in header_line.strip("|").split("|")] == ["Case", "flag", "Status"]
+    assert "| `as-bool` |" in md
+    assert "| `as-str`  |" in md

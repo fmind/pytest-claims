@@ -35,8 +35,8 @@ def test_paired_markdown_and_json_generation(copy_fixture: CopyFixture, run_pyte
     rbac_md = (claims_dir / "rbac.md").read_text(encoding="utf-8")
     rbac_data = json.loads((claims_dir / "json" / "rbac.json").read_text(encoding="utf-8"))
 
-    assert index_data["schema_version"] == 1
-    assert index_data["formats"] == ["json", "markdown"]
+    assert index_data["schema_version"] == 2
+    assert index_data["markdown"] is True
     assert [m["slug"] for m in index_data["modules"]] == ["rbac"]
     assert index_data["modules"][0]["json"] == "json/rbac.json"
     assert index_data["modules"][0]["markdown"] == "rbac.md"
@@ -107,12 +107,12 @@ def test_pyproject_configuration_and_source_lines(write_project: WriteProject, r
 
 
 @claim(id="RPT-PREVIEW", tags=("reporting", "cli"))
-def test_marker_selection_preview_and_formats(write_project: WriteProject, run_pytest: RunPytest) -> None:
-    """`pytest -m claims`, `--claims-preview`, and `claims_formats` streamline local workflows without disk noise."""
+def test_marker_selection_preview_and_markdown_toggle(write_project: WriteProject, run_pytest: RunPytest) -> None:
+    """`pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows."""
     project = write_project(
         "preview_and_formats",
         {
-            "pyproject.toml": '[tool.pytest]\nclaims_formats = ["markdown"]\n',
+            "pyproject.toml": "[tool.pytest]\nclaims_markdown = false\n",
             "tests/test_unit.py": "def test_plain() -> None:\n    assert True\n",
             "tests/claims/test_demo.py": (
                 '"""Demo"""\n\nfrom pytest_claims import claim\n\n'
@@ -121,7 +121,7 @@ def test_marker_selection_preview_and_formats(write_project: WriteProject, run_p
         },
     )
 
-    with step("Select only claims via pytest -m claims and preview Markdown without writing files"):
+    with step("Select only claims via pytest -m claims and preview Markdown or JSON without writing files"):
         selected = run_pytest(project, "-m", "claims", "--claims-preview")
         assert selected.returncode == 0, selected.stdout + selected.stderr
         assert "1 passed, 1 deselected" in selected.stdout
@@ -129,14 +129,21 @@ def test_marker_selection_preview_and_formats(write_project: WriteProject, run_p
         assert "## DEMO-01: Demo claim" in selected.stdout
         assert not (project / "claims").exists()
 
-    with step("Emit Markdown-only output when claims_formats omits json"):
-        md_only = run_pytest(project, "--claims")
-        assert md_only.returncode == 0, md_only.stdout + md_only.stderr
-        assert (project / "claims" / "README.md").exists()
-        assert (project / "claims" / "demo.md").exists()
-        assert not (project / "claims" / "json").exists()
+        json_preview = run_pytest(project, "-m", "claims", "--claims-preview=json")
+        assert json_preview.returncode == 0, json_preview.stdout + json_preview.stderr
+        assert "--- preview: json/demo.json ---" in json_preview.stdout
+        assert '"schema_version": 2' in json_preview.stdout
+        assert not (project / "claims").exists()
 
-    record(marker="claims", preview_writes=0, formats=["markdown"])
+    with step("Emit JSON-only output when claims_markdown is false while preserving ownership manifest"):
+        json_only = run_pytest(project, "--claims")
+        assert json_only.returncode == 0, json_only.stdout + json_only.stderr
+        assert not (project / "claims" / "README.md").exists()
+        assert not (project / "claims" / "demo.md").exists()
+        assert (project / "claims" / "json" / "index.json").exists()
+        assert (project / "claims" / "json" / "demo.json").exists()
+
+    record(marker="claims", preview_writes=0, preview_formats=["markdown", "json"], markdown=False)
 
 
 @claim(id="RPT-PRUNE", tags=("reporting", "storage"))

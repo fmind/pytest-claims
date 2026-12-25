@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Generator, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
 from pytest_claims.markers import PARSED_MARK_KEY, TODO_ITEM_KEY, extract_first_error_line, parse_claim_mark
-from pytest_claims.models import CLAIM_MARKER, VALID_FORMATS, DeclaredStatus, OutputFormat
+from pytest_claims.models import CLAIM_MARKER, DeclaredStatus
+
+type PreviewFormat = Literal["markdown", "json"]
 
 _TODO_IN_CALL_KEY: pytest.StashKey[bool] = pytest.StashKey()
 _TODO_SUBTEST_FAIL_KEY: pytest.StashKey[str] = pytest.StashKey()
@@ -44,28 +46,6 @@ def _split_ini_tokens(raw: object, *, option_name: str, expected: str) -> list[s
 
 def _parse_forbidden_fixtures(raw: object) -> frozenset[str]:
     return frozenset(_split_ini_tokens(raw, option_name="claims_forbid_fixtures", expected="list of fixture names"))
-
-
-def _parse_claims_formats(raw: object) -> tuple[OutputFormat, ...]:
-    if raw is None:
-        return ("json", "markdown")
-    tokens = [
-        token.lower()
-        for token in _split_ini_tokens(raw, option_name="claims_formats", expected="list of 'markdown' and/or 'json'")
-    ]
-    if not tokens:
-        raise pytest.UsageError("claims_formats must include at least one format ('markdown' or 'json')")
-    unknown = sorted({t for t in tokens if t not in VALID_FORMATS})
-    if unknown:
-        joined = ", ".join(repr(u) for u in unknown)
-        raise pytest.UsageError(f"Invalid claims_formats value(s): {joined}; expected 'markdown' and/or 'json'")
-    token_set = set(tokens)
-    result: list[OutputFormat] = []
-    if "json" in token_set:
-        result.append("json")
-    if "markdown" in token_set:
-        result.append("markdown")
-    return tuple(result)
 
 
 class _AlwaysOnLifecyclePlugin:
@@ -161,6 +141,23 @@ class _AlwaysOnLifecyclePlugin:
             item.stash[_TODO_SUBTEST_FAIL_KEY] = extract_first_error_line(report, call) or "subtest failed"
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(
+    early_config: pytest.Config,
+    parser: pytest.Parser,
+    args: list[str],
+) -> None:
+    """Rewrite bare `--claims-preview` to `--claims-preview=markdown` unless followed by a format."""
+    del early_config, parser
+    for idx, arg in enumerate(args):
+        if arg == "--":
+            break
+        if arg == "--claims-preview":
+            next_arg = args[idx + 1] if idx + 1 < len(args) else None
+            if next_arg is None or next_arg.lower() not in ("markdown", "json"):
+                args[idx] = "--claims-preview=markdown"
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Register CLI flags and typed ini options for `pytest-claims`."""
     group = parser.getgroup("claims")
@@ -168,7 +165,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--claims",
         action="store_true",
         default=False,
-        help="Generate deterministic Markdown and JSON claim reports into --claims-dir.",
+        help="Generate deterministic JSON and Markdown claim reports into --claims-dir.",
     )
     group.addoption(
         "--claims-check",
@@ -178,9 +175,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     group.addoption(
         "--claims-preview",
-        action="store_true",
-        default=False,
-        help="Print rendered Markdown claim previews to stdout without writing to disk (supports partial runs).",
+        nargs="?",
+        const="markdown",
+        default=None,
+        metavar="FORMAT",
+        help="Print rendered claim previews (markdown or json) to stdout without writing to disk.",
     )
     group.addoption(
         "--claims-dir",
@@ -207,10 +206,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "claims_dir", "Output subdirectory inside repo root for claim reports.", type="string", default="claims"
     )
     parser.addini(
-        "claims_formats",
-        "Output formats to emit: markdown and/or json (default: both).",
-        type="linelist",
-        default=["markdown", "json"],
+        "claims_markdown",
+        "Emit Markdown living specifications alongside JSON reports (default: true).",
+        type="bool",
+        default=True,
     )
     parser.addini(
         "claims_source_lines",
@@ -226,17 +225,28 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, bool, bool]:
+def _parse_preview_format(raw: object) -> PreviewFormat | None:
+    if raw is None:
+        return None
+    normalized = str(raw).strip().lower()
+    if normalized == "markdown":
+        return "markdown"
+    if normalized == "json":
+        return "json"
+    raise pytest.UsageError(f"Invalid --claims-preview format {raw!r}; expected 'markdown' or 'json'")
+
+
+def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, PreviewFormat | None, bool]:
     raw_claims = bool(config.getoption("--claims"))
     check_only = bool(config.getoption("--claims-check"))
-    preview_only = bool(config.getoption("--claims-preview"))
+    preview_format = _parse_preview_format(config.getoption("--claims-preview"))
     draft = bool(config.getoption("--claims-draft"))
     active_modes = [
         flag
         for flag, active in (
             ("--claims", raw_claims),
             ("--claims-check", check_only),
-            ("--claims-preview", preview_only),
+            ("--claims-preview", preview_format is not None),
         )
         if active
     ]
@@ -248,9 +258,9 @@ def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, bool, bool]:
                 raise pytest.UsageError(f"{flag} requires --claims, --claims-check, or --claims-preview")
         if draft:
             raise pytest.UsageError("--claims-draft requires --claims or --claims-check")
-    elif preview_only and draft:
+    elif preview_format is not None and draft:
         raise pytest.UsageError("--claims-draft cannot be combined with --claims-preview")
-    return bool(active_modes), check_only, preview_only, draft
+    return bool(active_modes), check_only, preview_format, draft
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -259,14 +269,14 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         f"{CLAIM_MARKER}(title=None, *, id=None, status='implemented', reason=None, tags=()): mark a claim test.",
     )
-    enabled, check_only, preview_only, draft = _validate_cli_modes(config)
+    enabled, check_only, preview_format, draft = _validate_cli_modes(config)
     raw_dir_opt = config.getoption("--claims-dir")
     raw_root_opt = config.getoption("--claims-root")
 
     forbid_fixtures = _parse_forbidden_fixtures(config.getini("claims_forbid_fixtures"))
     claims_root: Path | None = None
     claims_dir: Path | None = None
-    formats: tuple[OutputFormat, ...] = ("json", "markdown")
+    markdown = bool(config.getini("claims_markdown"))
 
     if enabled:
         from pytest_claims.fs import confine_subdir  # noqa: PLC0415 # avoid loading fs on plain pytest runs
@@ -274,7 +284,6 @@ def pytest_configure(config: pytest.Config) -> None:
         raw_rootpath = Path(config.rootpath)
         raw_root = str(config.getini("claims_root")) if raw_root_opt is None else str(raw_root_opt)
         raw_dir = str(config.getini("claims_dir")) if raw_dir_opt is None else str(raw_dir_opt)
-        formats = _parse_claims_formats(config.getini("claims_formats"))
         try:
             claims_root = confine_subdir(raw_rootpath, raw_root, option_name="--claims-root")
             claims_dir = confine_subdir(raw_rootpath, raw_dir, option_name="--claims-dir")
@@ -291,7 +300,6 @@ def pytest_configure(config: pytest.Config) -> None:
         )
 
         guard = FixtureGuardPlugin(config, forbid_fixtures=forbid_fixtures, claims_root=claims_root)
-        guard.install_fixture_guard()
         config.pluginmanager.register(guard, name="pytest-claims-fixture-guard")
 
     if (
@@ -310,11 +318,11 @@ def pytest_configure(config: pytest.Config) -> None:
                 config,
                 ReporterConfig(
                     check_only=check_only,
-                    preview_only=preview_only,
+                    preview_format=preview_format,
                     draft=draft,
                     claims_root=claims_root,
                     claims_dir=claims_dir,
-                    formats=formats,
+                    markdown=markdown,
                 ),
             ),
             name="pytest-claims-reporter",

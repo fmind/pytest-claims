@@ -7,6 +7,7 @@ import json
 import math
 from collections import UserList, UserString
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -239,6 +240,24 @@ def test_normalize_values_rejects_arbitrary_objects_coerces_subclasses_and_masks
     assert ok_tuple is True
     assert norm_tuple == ["mcp", "--json"]
 
+    # Structured parametrize values (Path, Mapping, AbstractSet, nested sequences) normalize cleanly,
+    # while opaque objects inside them still return False and harvest secrets.
+    ok_path, norm_path = normalize_parametrize_value(tmp_path / "cfg.toml", scrubber)
+    assert ok_path is True
+    assert norm_path == "cfg.toml"
+    p_secrets: set[str] = set()
+    ok_dict, norm_dict = normalize_parametrize_value(
+        {"role": "admin", "api_key": "synth-param-dict-1111", "nested": [tmp_path / "a.txt"]},
+        scrubber,
+        secret_sink=p_secrets,
+    )
+    assert ok_dict is True
+    assert norm_dict == {"api_key": "***", "nested": ["a.txt"], "role": "admin"}
+    assert "synth-param-dict-1111" in p_secrets
+    ok_set, norm_set = normalize_parametrize_value({"b", "a"}, scrubber)
+    assert ok_set is True
+    assert norm_set == ["a", "b"]
+
 
 def test_multiline_repr_json_and_truncated_collection_secret_harvesting(tmp_path: Path) -> None:
     scrubber = PathScrubber(rootpath=tmp_path, cwd=tmp_path)
@@ -277,19 +296,37 @@ def test_multiline_repr_json_and_truncated_collection_secret_harvesting(tmp_path
     harvest_secrets({"outer": {"api_key": "synth-direct-6666"}}, direct_sink)
     assert "synth-direct-6666" in direct_sink
 
-    # Rejected composite parametrize values still harvest secrets into param_secrets.
+    # Supported composite parametrize values normalize and mask; opaque members reject while harvesting secrets.
     param_secrets: set[str] = set()
-    ok_map, _ = normalize_parametrize_value(
+    ok_map, norm_map = normalize_parametrize_value(
         {"Authorization": "Bearer synth-param-map-1111"}, scrubber, secret_sink=param_secrets
     )
-    assert ok_map is False
+    assert ok_map is True
+    assert norm_map == {"Authorization": "***"}
     assert "Bearer synth-param-map-1111" in param_secrets
 
-    ok_mixed, _ = normalize_parametrize_value(
+    ok_mixed, norm_mixed = normalize_parametrize_value(
         (Path("a"), masked("synth-param-tuple-2222")), scrubber, secret_sink=param_secrets
     )
-    assert ok_mixed is False
+    assert ok_mixed is True
+    assert norm_mixed == ["a", "***"]
     assert "synth-param-tuple-2222" in param_secrets
+
+    ok_opaque_map, _ = normalize_parametrize_value(
+        {"client": object(), "Authorization": "Bearer synth-param-opaque-3333"},
+        scrubber,
+        secret_sink=param_secrets,
+    )
+    assert ok_opaque_map is False
+    assert "Bearer synth-param-opaque-3333" in param_secrets
+
+    ok_opaque_tuple, _ = normalize_parametrize_value(
+        (object(), masked("synth-param-opaque-4444")),
+        scrubber,
+        secret_sink=param_secrets,
+    )
+    assert ok_opaque_tuple is False
+    assert "synth-param-opaque-4444" in param_secrets
 
     # Secrets containing scrubbed path prefixes (e.g. cert config referencing tmp_path) must still redact after PathScrubber.
     dsn_scrubber = PathScrubber(rootpath=tmp_path / "repo", cwd=tmp_path / "repo", test_tmp=tmp_path)
@@ -690,7 +727,7 @@ def test_render_source_label_strips_unsafe_unicode_and_newlines() -> None:
 
 def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_ids() -> None:
     from pytest_claims.aggregate import NodeExecution, build_reports
-    from pytest_claims.models import ClaimWireMeta
+    from pytest_claims.wire import ClaimWireMeta
 
     meta_a = ClaimWireMeta.from_dict(
         {
@@ -727,7 +764,7 @@ def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_i
             "tests/claims/test_mod.py::test_b": NodeExecution(meta=meta_b, statuses=["todo"], reason="planned"),
             "tests/claims/test_mod.py::test_a": NodeExecution(meta=meta_a, statuses=["implemented"]),
         },
-        formats=("json", "markdown"),
+        markdown=True,
     )
     assert [c.id for c in modules[0].claims] == ["MOD-A", "MOD-B"]
     assert index.modules[0].summary == "First paragraph."
@@ -741,7 +778,7 @@ def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_i
                 "tests/claims/test_mod.py::test_a": NodeExecution(meta=meta_a, statuses=["implemented"]),
                 "tests/claims/test_mod.py::test_dup": NodeExecution(meta=dup_meta, statuses=["implemented"]),
             },
-            formats=("json", "markdown"),
+            markdown=True,
         )
 
 
@@ -821,6 +858,72 @@ def test_record_and_harvest_accept_general_sequences_and_reject_bytes(tmp_path: 
     assert isinstance(norm_lazy, list)
     assert len(norm_lazy) == 33
     assert norm_lazy[-1] == "... [truncated]"
+
+    # Parametrize normalization also stays lazy on huge ranges and stops cleanly on branching DAGs.
+    param_lazy_ok, param_lazy = normalize_parametrize_value(range(10_000_000), scrubber)
+    assert param_lazy_ok is True
+    assert isinstance(param_lazy, list)
+    assert len(param_lazy) == 33
+    assert param_lazy[-1] == "... [truncated]"
+
+    dag: list[object] = [0] * 32
+    for _ in range(5):
+        dag = [dag] * 32
+    dag_ok, dag_norm = normalize_parametrize_value(dag, scrubber)
+    assert dag_ok is True
+    assert dag_norm is not None
+    rec_dag = normalize_record_value(dag, scrubber)
+    assert rec_dag is not None
+
+    # Non-str mapping keys are rejected before calling __str__.
+    class ExplodingKey:
+        @override
+        def __str__(self) -> str:
+            raise AssertionError("__str__ must not be called on non-str mapping key")
+
+    bad_key_ok, bad_key_val = normalize_parametrize_value({ExplodingKey(): "v"}, scrubber)
+    assert (bad_key_ok, bad_key_val) == (False, None)
+
+    # _scrub_presort_str produces exact sorted keys for frozenset members regardless of hash seed.
+    from pytest_claims.redaction import bounded_bytes_prefix
+    from pytest_claims.sanitize import _scrub_presort_str
+
+    assert _scrub_presort_str(frozenset({"alpha", "beta"}), scrubber) == "{str:alpha, str:beta}"
+
+    # Failing parametrize mapping/sequence must not double-harvest and starve sibling masked() secrets.
+    starve_sink: set[str] = set()
+    mixed_val = ({**{f"k{i:03d}": i for i in range(150)}, "a_bad": object()}, masked("synth-starved-secret-9999"))
+    assert normalize_parametrize_value(mixed_val, scrubber, secret_sink=starve_sink) == (False, None)
+    assert "synth-starved-secret-9999" in starve_sink
+
+    # bounded_bytes_prefix bounds strided 1D and 2D memoryviews without copying the full buffer.
+    buf = bytearray(i % 256 for i in range(20_000))
+    strided_1d = memoryview(buf)[::2]
+    prefix_1d = bounded_bytes_prefix(strided_1d)
+    assert len(prefix_1d) == MAX_RAW_CAPTURE_LEN
+    assert prefix_1d[:4] == b"\x00\x02\x04\x06"
+    mv_2d = memoryview(buf).cast("B", shape=(200, 100))[::2]
+    assert mv_2d.ndim == 2
+    assert not mv_2d.c_contiguous
+    prefix_2d = bounded_bytes_prefix(mv_2d)
+    assert len(prefix_2d) == MAX_RAW_CAPTURE_LEN
+    assert prefix_2d[:4] == b"\x00\x01\x02\x03"
+
+    # Large non-contiguous 2D byte view and multi-byte 2D view stay strictly capped at max_bytes.
+    import array
+
+    big_mv_2d = memoryview(bytearray(400_000)).cast("B", shape=(200_000, 2))[::2]
+    assert len(bounded_bytes_prefix(big_mv_2d)) == MAX_RAW_CAPTURE_LEN
+    int_mv_2d = memoryview(array.array("i", range(40))).cast("B").cast("i", shape=(10, 4))[::2]
+    assert len(bounded_bytes_prefix(int_mv_2d, max_bytes=5)) == 5
+
+    # Wide shared frozenset in presort stops cleanly once _MAX_PRESORT_NODES is exhausted.
+    wide_fs = frozenset(range(20_000))
+    wide_set = {(i, wide_fs) for i in range(60)}
+    norm_wide = normalize_record_value(wide_set, scrubber)
+    assert isinstance(norm_wide, list)
+    assert len(norm_wide) == 33
+    assert norm_wide[-1] == "... [truncated]"
 
 
 def test_ellipsis_suffix_quote_ascii_json_status_suffix_and_namedtuple_regressions(tmp_path: Path) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -16,7 +16,6 @@ from pytest_claims.models import (
     STATUS_SEVERITY,
     IndexReport,
     ModuleReport,
-    OutputFormat,
     StatusCounts,
     worst_status,
 )
@@ -68,11 +67,11 @@ class ReporterConfig:
     """Configuration options passed from `plugin.py` into `ClaimsReporter`."""
 
     check_only: bool
-    preview_only: bool
+    preview_format: Literal["markdown", "json"] | None
     draft: bool
     claims_root: Path
     claims_dir: Path
-    formats: tuple[OutputFormat, ...]
+    markdown: bool
 
 
 def _format_counts_summary(module_count: int, counts: StatusCounts) -> str:
@@ -100,11 +99,11 @@ class ClaimsReporter:
         self.raw_rootpath = Path(config.rootpath)
         self.rootpath = self.raw_rootpath.resolve()
         self.check_only = options.check_only
-        self.preview_only = options.preview_only
+        self.preview_format = options.preview_format
         self.draft = options.draft
         self.claims_root = options.claims_root
         self.claims_dir = options.claims_dir
-        self.formats = options.formats
+        self.markdown = options.markdown
         self.include_source_lines = bool(config.getini("claims_source_lines"))
         self._basetemp = resolve_basetemp(config)
         self._scrubber: PathScrubber | None = None
@@ -286,7 +285,14 @@ class ClaimsReporter:
                 )
                 for k, v in meta.wire.params
             )
-            wire_meta = meta.to_wire_meta(scrubbed_params=scrubbed_params)
+            scrubbed_case_id = (
+                sanitize_single_line(
+                    meta.wire.case_id, scrubber, max_len=128, secret_values=effective_secrets, pre_augmented=True
+                )
+                if meta.wire.case_id is not None
+                else None
+            )
+            wire_meta = meta.to_wire_meta(scrubbed_params=scrubbed_params, scrubbed_case_id=scrubbed_case_id)
             item.stash[_META_SENT_KEY] = True
 
         payload = PhasePayload(
@@ -355,19 +361,17 @@ class ClaimsReporter:
             return self.claims_dir.as_posix()
 
     def _build_output_files(self, modules: Sequence[ModuleReport], index: IndexReport) -> dict[str, str]:
-        files: dict[str, str] = {}
-        if "markdown" in self.formats:
+        files: dict[str, str] = {INDEX_JSON_REL: render_index_json(index)}
+        for mod in modules:
+            files[f"{JSON_SUBDIR}/{mod.slug}.json"] = render_module_json(mod)
+        if self.markdown:
             files[INDEX_MD_REL] = render_index_markdown(
-                index, has_context=has_context_file(self.claims_dir, rootpath=self.rootpath)
+                index, modules=modules, has_context=has_context_file(self.claims_dir, rootpath=self.rootpath)
             )
             for mod in modules:
                 files[f"{mod.slug}.md"] = render_module_markdown(
                     mod, rootpath=self.rootpath, claims_dir=self.claims_dir
                 )
-        if "json" in self.formats:
-            files[INDEX_JSON_REL] = render_index_json(index)
-            for mod in modules:
-                files[f"{JSON_SUBDIR}/{mod.slug}.json"] = render_module_json(mod)
         return files
 
     def _emit_preview(self, session: pytest.Session, exitstatus: int | pytest.ExitCode) -> None:
@@ -379,8 +383,9 @@ class ClaimsReporter:
         ):
             self._note("skipped preview due to collection or session error.")
             return
+        preview_markdown = self.preview_format == "markdown"
         try:
-            modules, index = build_reports(self._executions, formats=("json", "markdown"))
+            modules, index = build_reports(self._executions, markdown=(True if preview_markdown else self.markdown))
         except ValueError as exc:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -390,17 +395,27 @@ class ClaimsReporter:
             return
         counts = index.counts
         self._note(f"preview {_format_counts_summary(len(modules), counts)[:-1]}; no files written)")
-        if len(modules) > 1:
-            self._summary_preview.append(
-                (
-                    INDEX_MD_REL,
-                    render_index_markdown(index, has_context=has_context_file(self.claims_dir, rootpath=self.rootpath)),
+        if preview_markdown:
+            if len(modules) > 1:
+                self._summary_preview.append(
+                    (
+                        INDEX_MD_REL,
+                        render_index_markdown(
+                            index,
+                            modules=modules,
+                            has_context=has_context_file(self.claims_dir, rootpath=self.rootpath),
+                        ),
+                    )
                 )
-            )
+            for mod in modules:
+                self._summary_preview.append(
+                    (f"{mod.slug}.md", render_module_markdown(mod, rootpath=self.rootpath, claims_dir=self.claims_dir))
+                )
+            return
+        if len(modules) > 1:
+            self._summary_preview.append((INDEX_JSON_REL, render_index_json(index)))
         for mod in modules:
-            self._summary_preview.append(
-                (f"{mod.slug}.md", render_module_markdown(mod, rootpath=self.rootpath, claims_dir=self.claims_dir))
-            )
+            self._summary_preview.append((f"{JSON_SUBDIR}/{mod.slug}.json", render_module_json(mod)))
 
     def _emit_reports(self, session: pytest.Session) -> None:
         if not self.claims_root.is_dir():
@@ -410,7 +425,7 @@ class ClaimsReporter:
             )
             return
         try:
-            modules, index = build_reports(self._executions, formats=self.formats)
+            modules, index = build_reports(self._executions, markdown=self.markdown)
         except ValueError as exc:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -431,11 +446,10 @@ class ClaimsReporter:
             return
 
         files = self._build_output_files(modules, index)
-        has_json = "json" in self.formats
         rel_dir = self._format_rel_claims_dir()
         try:
             if self.check_only:
-                diffs, unified = check_claims_dir(self.claims_dir, self.rootpath, files, has_json=has_json)
+                diffs, unified = check_claims_dir(self.claims_dir, self.rootpath, files)
                 if diffs:
                     self._summary_diff = unified
                     self._fail_session(
@@ -445,7 +459,7 @@ class ClaimsReporter:
                     return
                 self._note(f"verified {_format_counts_summary(len(modules), counts)} in {rel_dir}/")
             else:
-                write_claims_dir(self.claims_dir, self.rootpath, files, has_json=has_json)
+                write_claims_dir(self.claims_dir, self.rootpath, files)
                 self._note(f"wrote {_format_counts_summary(len(modules), counts)} to {rel_dir}/")
         except (OSError, RuntimeError, ValueError) as exc:
             self._note(f"error: {exc}")
@@ -466,7 +480,7 @@ class ClaimsReporter:
         has_broken = any(worst_status(ex.statuses) == "broken" for ex in self._executions.values() if ex.statuses)
         if has_broken and session.exitstatus == pytest.ExitCode.OK:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
-        if self.preview_only:
+        if self.preview_format is not None:
             self._emit_preview(session, exitstatus)
             return
 

@@ -811,11 +811,11 @@ def test_reporter_logreport_ignores_rerun_outcome(tmp_path) -> None:
         cast(Any, config),
         ReporterConfig(
             check_only=False,
-            preview_only=False,
+            preview_format=None,
             draft=False,
             claims_root=tmp_path / "tests" / "claims",
             claims_dir=tmp_path / "claims",
-            formats=("json", "markdown"),
+            markdown=True,
         ),
     )
     rerun_report = SimpleNamespace(

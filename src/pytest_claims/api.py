@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import enum
 import threading
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections import UserString
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar, Token
@@ -28,6 +29,10 @@ if TYPE_CHECKING:
 MAX_STEPS_PER_CASE = 100
 MAX_STEP_DEPTH = 8
 MAX_RECORDS_PER_CASE = 50
+_MAX_VALIDATE_DEPTH = 6
+_MAX_VALIDATE_ITEMS = 32
+_MAX_VALIDATE_NODES = 2048
+_NON_SEQUENCE_TYPES = (str, UserString, bytes, bytearray, memoryview)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,8 +138,82 @@ def masked(value: object) -> MaskedValue:
     return MaskedValue(raw=value)
 
 
+def _is_valid_record_scalar(value: object) -> bool:
+    if isinstance(value, enum.Enum):
+        value = value.value
+    return value is None or isinstance(value, (bool, int, float, str, UserString, Path))
+
+
+def _validate_record_mapping(mapping: Mapping[object, object], *, depth: int, budget: list[int]) -> None:
+    raw_keys: list[str] = []
+    for raw_k in mapping:
+        if not isinstance(raw_k, str):
+            raise TypeError(f"record() mapping keys must be str, got {type(raw_k).__name__}")
+        raw_keys.append(raw_k)
+    for raw_k in sorted(raw_keys)[:_MAX_VALIDATE_ITEMS]:
+        if budget[0] <= 0:
+            break
+        _validate_record_value(mapping[raw_k], key=raw_k, depth=depth + 1, budget=budget)
+
+
+def _validate_record_sequence(value: Iterable[object], *, depth: int, budget: list[int]) -> None:
+    if isinstance(value, AbstractSet) and len(value) > _MAX_VALIDATE_ITEMS:
+        from pytest_claims.sanitize import set_presort_key  # noqa: PLC0415 # lazy import avoids api/sanitize cycle
+
+        value = sorted(value, key=set_presort_key)
+    fields: tuple[str, ...] | None = None
+    if isinstance(value, tuple):
+        from pytest_claims.redaction import namedtuple_fields  # noqa: PLC0415 # lazy import keeps fast scalar path
+
+        fields = namedtuple_fields(value)
+    for idx, item in enumerate(value):
+        if idx >= _MAX_VALIDATE_ITEMS or budget[0] <= 0:
+            break
+        field_name = fields[idx] if fields is not None else None
+        _validate_record_value(item, key=field_name, depth=depth + 1, budget=budget)
+
+
+def _validate_record_value(
+    value: object,
+    *,
+    key: str | None = None,
+    depth: int = 0,
+    budget: list[int] | None = None,
+) -> None:
+    if isinstance(value, MaskedValue) or _is_valid_record_scalar(value):
+        return
+    if budget is None:
+        budget = [_MAX_VALIDATE_NODES]
+    if budget[0] <= 0 or depth >= _MAX_VALIDATE_DEPTH:
+        return
+    budget[0] -= 1
+    if (
+        isinstance(value, (Sequence, AbstractSet))
+        and not isinstance(value, _NON_SEQUENCE_TYPES)
+        and isinstance(value, Iterable)
+    ):
+        _validate_record_sequence(value, depth=depth, budget=budget)
+        return
+    if isinstance(value, Mapping):
+        _validate_record_mapping(value, depth=depth, budget=budget)
+        return
+    if key is not None:
+        from pytest_claims.redaction import should_mask_entry  # noqa: PLC0415 # lazy import keeps fast scalar path
+
+        if should_mask_entry(key, value):
+            return
+    raise TypeError(
+        f"record() accepts JSON-safe scalars, Path, sequences, or mappings, not {type(value).__name__}; "
+        "pass an explicit deterministic string instead"
+    )
+
+
 def record(*args: RecordValue, **kwargs: RecordValue) -> None:
     """Record deterministic dynamic notes (*args) and key-value facts (**kwargs) on the active claim."""
+    for arg in args:
+        _validate_record_value(arg)
+    for key, val in kwargs.items():
+        _validate_record_value(val, key=key)
     collector = _get_active_collector()
     if collector is None:
         return

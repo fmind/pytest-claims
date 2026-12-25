@@ -18,7 +18,7 @@ from pytest_claims.api import (
     reset_collector,
     step,
 )
-from pytest_claims.models import SCHEMA_VERSION, ClaimWireMeta, PhasePayload
+from pytest_claims.models import SCHEMA_VERSION
 from pytest_claims.storage import (
     INDEX_JSON_REL,
     INDEX_MD_REL,
@@ -32,16 +32,16 @@ from pytest_claims.storage import (
     write_claims_dir,
 )
 from pytest_claims.text import TRUNCATION_MARKER, PathScrubber
+from pytest_claims.wire import ClaimWireMeta, PhasePayload
 from pytest_claims.worker import CallCollector
 
 
-def _valid_index_json(modules: list[dict[str, object]], formats: list[str] | None = None) -> str:
+def _valid_index_json(modules: list[dict[str, object]], *, markdown: bool = True) -> str:
     payload: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
+        "markdown": markdown,
         "modules": modules,
     }
-    if formats is not None:
-        payload["formats"] = formats
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -122,30 +122,30 @@ def test_read_owned_files_rejects_corrupt_oversized_and_tampered_index(tmp_path:
     with pytest.raises(RuntimeError, match="Missing modules list"):
         read_owned_files(claims_dir)
 
-    # Invalid formats list and entries.
-    for bad_formats in ([], "markdown", ["xml"]):
-        index_path.write_text(
-            json.dumps({"schema_version": SCHEMA_VERSION, "modules": [], "formats": bad_formats}),
-            encoding="utf-8",
-        )
-        with pytest.raises(ValueError, match="format"):
+    # Invalid markdown flag (missing or non-bool).
+    for bad_md in (None, "yes", 1):
+        payload: dict[str, object] = {"schema_version": SCHEMA_VERSION, "modules": []}
+        if bad_md is not None:
+            payload["markdown"] = bad_md
+        index_path.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError, match="markdown"):
             read_owned_files(claims_dir)
 
     # Invalid module entries, reserved slugs, trailing newline, and tampered file paths.
-    bad_modules_cases: list[list[object]] = [
-        ["not-a-dict"],
-        [{"slug": "context"}],
-        [{"slug": "Bad_Slug"}],
-        [{"slug": "bad\n"}],
-        [{"slug": "auth", "markdown": "../evil.md"}],
-        [{"slug": "auth", "json": "json/other.json"}],
+    bad_modules_cases: list[tuple[list[object], str]] = [
+        (["not-a-dict"], "Invalid module entry"),
+        ([{"slug": "context"}], "Invalid module slug"),
+        ([{"slug": "Bad_Slug"}], "Invalid module slug"),
+        ([{"slug": "bad\n"}], "Invalid module slug"),
+        ([{"slug": "auth", "markdown": "../evil.md"}], "Tampered markdown entry"),
+        ([{"slug": "auth", "json": "json/other.json"}], "Tampered json entry"),
     ]
-    for bad_modules in bad_modules_cases:
+    for bad_modules, expected_msg in bad_modules_cases:
         index_path.write_text(
-            json.dumps({"schema_version": SCHEMA_VERSION, "modules": bad_modules}),
+            json.dumps({"schema_version": SCHEMA_VERSION, "markdown": True, "modules": bad_modules}),
             encoding="utf-8",
         )
-        with pytest.raises(ValueError, match=r"claims/json/index\.json"):
+        with pytest.raises(ValueError, match=expected_msg):
             read_owned_files(claims_dir)
 
     # Symlinked json/index.json must fail closed via O_NOFOLLOW.
@@ -267,14 +267,14 @@ def test_write_and_check_claims_dir_lifecycle_pruning_diffs_and_guards(tmp_path:
         write_claims_dir(link_dir / "sub", root, beta_files)
 
 
-def test_storage_prune_order_and_symlink_symmetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_storage_prune_order_and_symlink_symmetry(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()
     claims_dir = root / "claims"
     initial_files = {
         INDEX_JSON_REL: _valid_index_json(
             [{"slug": "zeta", "markdown": "zeta.md", "json": "json/zeta.json"}],
-            formats=["json", "markdown"],
+            markdown=True,
         ),
         INDEX_MD_REL: "# Claims\n",
         "zeta.md": "# Zeta\n",
@@ -282,43 +282,18 @@ def test_storage_prune_order_and_symlink_symmetry(tmp_path: Path, monkeypatch: p
     }
     write_claims_dir(claims_dir, root, initial_files)
 
-    # Switching off JSON must unlink stale module files BEFORE json/index.json even when sorting after index.json.
-    import os
-
-    unlinked: list[str] = []
-    orig_path_unlink = Path.unlink
-    orig_os_unlink = os.unlink
-    claims_st = claims_dir.lstat()
-    json_st = (claims_dir / "json").lstat()
-
-    def _record_path_unlink(self: Path, missing_ok: bool = False) -> None:
-        if self.is_relative_to(claims_dir):
-            unlinked.append(self.relative_to(claims_dir).as_posix())
-        orig_path_unlink(self, missing_ok=missing_ok)
-
-    def _record_os_unlink(
-        path: str | bytes | os.PathLike[str] | os.PathLike[bytes], *, dir_fd: int | None = None
-    ) -> None:
-        if dir_fd is not None:
-            dfd_st = os.fstat(dir_fd)
-            leaf = os.fsdecode(path)
-            if os.path.samestat(dfd_st, json_st):
-                unlinked.append(f"json/{leaf}")
-            elif os.path.samestat(dfd_st, claims_st):
-                unlinked.append(leaf)
-        else:
-            p = Path(os.fsdecode(path))
-            if p.is_relative_to(claims_dir):
-                unlinked.append(p.relative_to(claims_dir).as_posix())
-        orig_os_unlink(path, dir_fd=dir_fd)
-
-    monkeypatch.setattr(Path, "unlink", _record_path_unlink)
-    monkeypatch.setattr(os, "unlink", _record_os_unlink)
-    md_only_files = {INDEX_MD_REL: "# Claims\n", "zeta.md": "# Zeta\n"}
-    write_claims_dir(claims_dir, root, md_only_files)
-    monkeypatch.undo()
-    assert unlinked[-1] == INDEX_JSON_REL
-    assert "json/zeta.json" in unlinked[:-1]
+    # Disabling Markdown prunes owned zeta.md and README.md while keeping json/index.json.
+    json_only_files = {
+        INDEX_JSON_REL: _valid_index_json(
+            [{"slug": "zeta", "json": "json/zeta.json"}],
+            markdown=False,
+        ),
+        "json/zeta.json": '{"slug": "zeta"}\n',
+    }
+    write_claims_dir(claims_dir, root, json_only_files)
+    assert not (claims_dir / "zeta.md").exists()
+    assert not (claims_dir / INDEX_MD_REL).exists()
+    assert (claims_dir / INDEX_JSON_REL).exists()
 
     # Replacing a stale owned file with a symlink to CONTEXT.md is skipped symmetrically by check and write.
     write_claims_dir(claims_dir, root, initial_files)
@@ -329,7 +304,7 @@ def test_storage_prune_order_and_symlink_symmetry(tmp_path: Path, monkeypatch: p
     next_files = {
         INDEX_JSON_REL: _valid_index_json(
             [{"slug": "beta", "markdown": "beta.md", "json": "json/beta.json"}],
-            formats=["json", "markdown"],
+            markdown=True,
         ),
         INDEX_MD_REL: "# Claims\n",
         "beta.md": "# Beta\n",
@@ -412,8 +387,41 @@ def test_api_claim_validation_and_collector_step_record_caps(tmp_path: Path) -> 
     with pytest.raises(ValueError, match="Invalid claim id"):
         claim("Title", id="bad id with spaces")
 
-    # No-op outside active collector.
-    record("ignored", key="ignored")
+    # Unbound record() validates value types eagerly while keeping masked(bytes), NamedTuple secrets,
+    # large lazy ranges, and branching DAGs bounded and parity-aligned with normalize_record_value().
+    from typing import NamedTuple
+
+    class CustomObj:
+        pass
+
+    class Auth(NamedTuple):
+        user: str
+        api_key: bytes
+
+    record("ok", count=1, roles={"admin"})
+    record(api_key=b"synth-bytes-secret-1111")
+    record(auth=cast(Any, Auth("alice", b"synth-bytes-secret-1111")))
+    record(nums=range(10_000_000))
+    dag: Any = [0] * 32
+    for _ in range(5):
+        dag = [dag] * 32
+    record(dag=dag)
+    leaf: Any = [0]
+    lvl1: Any = [leaf] * 32
+    lvl2: Any = [lvl1] * 32
+    big_dag: Any = [lvl2, lvl2]
+    with pytest.raises(TypeError, match="JSON-safe scalars"):
+        record(a=big_dag, b=cast(Any, CustomObj()))
+    with pytest.raises(TypeError, match="JSON-safe scalars"):
+        record(items=cast(Any, {*(f"k{i}" for i in range(35)), b"not-json"}))
+    wide_fs = frozenset(range(20_000))
+    record(wide=cast(Any, {(i, wide_fs) for i in range(60)}))
+    with pytest.raises(TypeError, match="JSON-safe scalars"):
+        record(bad=cast(Any, CustomObj()))
+    with pytest.raises(TypeError, match="JSON-safe scalars"):
+        record(data=cast(Any, {**{f"z_{i:02d}": i for i in range(32)}, "a_bad": CustomObj()}))
+    with pytest.raises(TypeError, match="mapping keys must be str"):
+        record(bad=cast(Any, {1: "v"}))
     with step("ignored"):
         pass
 
@@ -525,7 +533,7 @@ def test_storage_path_fallback_lifecycle(tmp_path: Path, monkeypatch: pytest.Mon
     initial_files = {
         INDEX_JSON_REL: _valid_index_json(
             [{"slug": "zeta", "markdown": "zeta.md", "json": "json/zeta.json"}],
-            formats=["json", "markdown"],
+            markdown=True,
         ),
         INDEX_MD_REL: "# Claims\n",
         "zeta.md": "# Zeta\n",
@@ -534,10 +542,13 @@ def test_storage_path_fallback_lifecycle(tmp_path: Path, monkeypatch: pytest.Mon
     write_claims_dir(claims_dir, root, initial_files)
     assert check_claims_dir(claims_dir, root, initial_files) == ([], "")
 
-    md_only_files = {INDEX_MD_REL: "# Claims\n", "zeta.md": "# Zeta\n"}
-    write_claims_dir(claims_dir, root, md_only_files, has_json=False)
-    assert not (claims_dir / "json").exists()
-    assert (claims_dir / "zeta.md").read_text(encoding="utf-8") == "# Zeta\n"
+    json_only_files = {
+        INDEX_JSON_REL: _valid_index_json([{"slug": "zeta", "json": "json/zeta.json"}], markdown=False),
+        "json/zeta.json": '{"slug": "zeta"}\n',
+    }
+    write_claims_dir(claims_dir, root, json_only_files)
+    assert not (claims_dir / "zeta.md").exists()
+    assert (claims_dir / "json" / "zeta.json").exists()
 
 
 def test_read_owned_files_rejects_symlink_dir_and_windows_junctions(
@@ -626,6 +637,7 @@ def test_nested_claims_dir_open_confined_dir_and_worker_path_guards(tmp_path: Pa
 def test_wire_meta_and_phase_payload_round_trip_and_validation() -> None:
     raw_meta: dict[str, object] = {
         "base_declared_status": "implemented",
+        "case_id": "fast",
         "claim_id": "WIRE-1",
         "declared_status": "todo",
         "id_explicit": True,

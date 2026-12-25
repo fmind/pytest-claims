@@ -18,7 +18,7 @@ from pytest_claims.fs import (
     open_confined_dir,
     open_pinned_dir,
 )
-from pytest_claims.models import RESERVED_SLUGS, SCHEMA_VERSION, VALID_FORMATS, VALID_SLUG_RE
+from pytest_claims.models import RESERVED_SLUGS, SCHEMA_VERSION, VALID_SLUG_RE
 
 CONTEXT_MD_REL = "CONTEXT.md"
 INDEX_MD_REL = "README.md"
@@ -104,19 +104,6 @@ def _validate_generated_filename(name: object, claims_dir: Path, seen_folded: se
     return name
 
 
-def _parse_owned_formats(raw_formats: object, index_path: Path) -> set[str]:
-    if raw_formats is None:
-        return set(VALID_FORMATS)
-    if not isinstance(raw_formats, list) or not raw_formats:
-        raise ValueError(f"Invalid formats list in {index_path}; refusing to overwrite or prune")
-    parsed: set[str] = set()
-    for fmt in raw_formats:
-        if not isinstance(fmt, str) or fmt not in VALID_FORMATS:
-            raise ValueError(f"Invalid format entry {fmt!r} in {index_path}")
-        parsed.add(fmt)
-    return parsed
-
-
 def _owned_files_from_modules(
     raw_modules: list[object],
     claims_resolved: Path,
@@ -172,8 +159,10 @@ def _read_owned_files_pinned(claims_h: DirHandle, json_h: DirHandle | None) -> s
     raw_modules = parsed.get("modules")
     if not isinstance(raw_modules, list):
         raise RuntimeError(f"Missing modules list in {index_path}; refusing to overwrite or prune")  # noqa: TRY004 # untrusted JSON schema validation
-    formats = _parse_owned_formats(parsed.get("formats"), index_path)
-    return _owned_files_from_modules(raw_modules, claims_h.path, include_markdown=("markdown" in formats))
+    raw_markdown = parsed.get("markdown")
+    if not isinstance(raw_markdown, bool):
+        raise ValueError(f"Invalid or missing markdown flag in {index_path}; refusing to overwrite or prune")  # noqa: TRY004 # untrusted JSON schema validation
+    return _owned_files_from_modules(raw_modules, claims_h.path, include_markdown=raw_markdown)
 
 
 def read_owned_files(claims_dir: Path, *, rootpath: Path | None = None) -> set[str]:
@@ -198,8 +187,6 @@ def _preflight_targets(
     json_h: DirHandle | None,
     expected_bytes_by_name: dict[str, bytes],
     owned_before: set[str],
-    *,
-    allow_untracked_markdown: bool = False,
 ) -> None:
     for filename in sorted(expected_bytes_by_name):
         parent_h, leaf = _resolve_parent_and_leaf(claims_h, json_h, filename)
@@ -212,7 +199,7 @@ def _preflight_targets(
             continue
         if stat.S_ISLNK(st.st_mode) or target.is_junction() or not stat.S_ISREG(st.st_mode):
             raise RuntimeError(f"Refusing to overwrite symlink or non-regular file: {target}")
-        if filename in owned_before or (allow_untracked_markdown and filename.endswith(".md")):
+        if filename in owned_before:
             continue
         expected = expected_bytes_by_name[filename]
         exists, existing_bytes = parent_h.read_regular_bytes(leaf, max_bytes=max(len(expected), MAX_INDEX_JSON_BYTES))
@@ -298,8 +285,6 @@ def check_claims_dir(
     claims_dir: Path,
     rootpath: Path,
     files: dict[str, str],
-    *,
-    has_json: bool = True,
 ) -> tuple[list[str], str]:
     """Verify existing claims directory matches rendered files without writing to disk, returning `(diffs, unified_diff)`."""
     safe_dir = confine_subdir(rootpath, claims_dir, option_name="--claims-dir")
@@ -316,11 +301,8 @@ def check_claims_dir(
         json_sub = claims_h.open_subdir(JSON_SUBDIR, create=False)
         json_h = stack.enter_context(json_sub) if json_sub is not None else None
         owned_before = _read_owned_files_pinned(claims_h, json_h)
-        allow_untracked_markdown = (not has_json) and (not owned_before)
         expected_by_name = {name: files[name].encode("utf-8") for name in validated_names}
-        _preflight_targets(
-            claims_h, json_h, expected_by_name, owned_before, allow_untracked_markdown=allow_untracked_markdown
-        )
+        _preflight_targets(claims_h, json_h, expected_by_name, owned_before)
 
         diffs: list[str] = []
         diff_pairs: list[tuple[str, str, str]] = []
@@ -346,8 +328,6 @@ def write_claims_dir(
     claims_dir: Path,
     rootpath: Path,
     files: dict[str, str],
-    *,
-    has_json: bool = True,
 ) -> None:
     """Atomically write generated claims files in crash-safe order and prune stale owned files."""
     safe_dir = confine_subdir(rootpath, claims_dir, option_name="--claims-dir")
@@ -361,29 +341,18 @@ def write_claims_dir(
             owned_before = _read_owned_files_pinned(claims_h, json_h)
             seen_folded: set[str] = set()
             validated_names = {_validate_generated_filename(name, safe_dir, seen_folded) for name in encoded_files}
-            allow_untracked_markdown = (not has_json) and (not owned_before)
-            _preflight_targets(
-                claims_h, json_h, encoded_files, owned_before, allow_untracked_markdown=allow_untracked_markdown
-            )
+            _preflight_targets(claims_h, json_h, encoded_files, owned_before)
             file_mode = default_file_mode(claims_h)
 
             # 1. Prune stale files first while existing json/index.json still records ownership.
             _prune_stale_files(claims_h, json_h, owned_before - validated_names)
 
             # 2. Write json/index.json first, then remaining module files, and README.md last.
-            writes_json = any(name.startswith(f"{JSON_SUBDIR}/") for name in validated_names)
-            if writes_json:
-                if json_h is None:
-                    json_h = claims_h.open_subdir(JSON_SUBDIR, create=True)
-                _write_validated_files(claims_h, json_h, validated_names, encoded_files, mode=file_mode)
-                if json_h is not None:
-                    json_h.fsync()
-            else:
-                if json_h is not None:
-                    json_h.close()
-                    json_h = None
-                claims_h.rmdir_if_empty(JSON_SUBDIR)
-                _write_validated_files(claims_h, None, validated_names, encoded_files, mode=file_mode)
+            if json_h is None:
+                json_h = claims_h.open_subdir(JSON_SUBDIR, create=True)
+            _write_validated_files(claims_h, json_h, validated_names, encoded_files, mode=file_mode)
+            if json_h is not None:
+                json_h.fsync()
             claims_h.fsync()
         finally:
             if json_h is not None:

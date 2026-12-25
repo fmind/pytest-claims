@@ -12,6 +12,7 @@ from pytest_claims.models import (
     RecordEntry,
     SourceLocation,
     StepRecord,
+    coerce_json_value,
 )
 
 
@@ -37,17 +38,6 @@ def _parse_claim_status(raw: object) -> ClaimStatus:
     raise ValueError(f"Invalid claim status: {raw!r}")
 
 
-def coerce_json_value(raw: object) -> JsonValue:
-    """Coerce untrusted primitive payloads into JSON-safe values."""
-    if raw is None or isinstance(raw, (bool, int, float, str)):
-        return raw
-    if isinstance(raw, list):
-        return [coerce_json_value(item) for item in raw]
-    if isinstance(raw, Mapping):
-        return {str(k): coerce_json_value(v) for k, v in raw.items()}
-    return str(raw)
-
-
 @dataclass(frozen=True, slots=True)
 class ClaimWireMeta:
     """Validated worker-to-controller claim metadata wire envelope."""
@@ -68,11 +58,13 @@ class ClaimWireMeta:
     summary: str
     tags: tuple[str, ...]
     title: str
+    case_id: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to an execnet-safe primitive dictionary for `user_properties`."""
         return {
             "base_declared_status": self.base_declared_status,
+            "case_id": self.case_id,
             "claim_id": self.claim_id,
             "declared_status": self.declared_status,
             "id_explicit": self.id_explicit,
@@ -108,10 +100,13 @@ class ClaimWireMeta:
         raw_source = data.get("source")
         source = SourceLocation.from_dict(raw_source) if isinstance(raw_source, Mapping) else None
         raw_section = data.get("section")
+        raw_case_id = data.get("case_id")
+        case_id = raw_case_id if isinstance(raw_case_id, str) and raw_case_id else None
         declared = _parse_declared_status(data["declared_status"])
         base_declared = _parse_declared_status(data.get("base_declared_status", declared))
         return cls(
             base_declared_status=base_declared,
+            case_id=case_id,
             claim_id=str(data["claim_id"]),
             declared_status=declared,
             id_explicit=bool(data.get("id_explicit")),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from pytest_claims.markdown import (
@@ -171,6 +172,19 @@ def _render_single_case(case: CaseRecord) -> list[str]:
     return lines
 
 
+def _format_param_label(case: CaseRecord) -> str:
+    return ", ".join(f"{key}={_format_value_display(val)}" for key, val in case.params)
+
+
+def _choose_case_detail_label(case: CaseRecord, label_counts: Mapping[str, int]) -> str:
+    param_label = _format_param_label(case)
+    if not param_label:
+        return case.case_id or case.status
+    if case.case_id and label_counts.get(param_label, 0) > 1:
+        return f"{case.case_id}: {param_label}"
+    return param_label
+
+
 def _render_parametrized_case_details(cases: tuple[CaseRecord, ...], *, omitted_cases: int) -> list[str]:
     rendered = [
         (case, _render_steps_block(case.steps), _render_records(case.records) if case.records else []) for case in cases
@@ -191,10 +205,13 @@ def _render_parametrized_case_details(cases: tuple[CaseRecord, ...], *, omitted_
         if first_recs:
             shared.extend(["", *first_recs])
         return shared
+    label_counts: dict[str, int] = {}
+    for case in cases:
+        lbl = _format_param_label(case)
+        label_counts[lbl] = label_counts.get(lbl, 0) + 1
     lines: list[str] = []
     for case, step_lines, rec_lines in non_empty:
-        label_parts = [f"{key}={_format_value_display(val)}" for key, val in case.params]
-        case_label = ", ".join(label_parts) if label_parts else case.status
+        case_label = _choose_case_detail_label(case, label_counts)
         lines.extend(["", f"Case {format_code_span(case_label)}:"])
         if step_lines:
             lines.extend(["", *step_lines])
@@ -205,18 +222,22 @@ def _render_parametrized_case_details(cases: tuple[CaseRecord, ...], *, omitted_
 
 def _render_parametrized_cases(cases: tuple[CaseRecord, ...], *, omitted_cases: int = 0) -> list[str]:
     param_keys = sorted({key for case in cases for key, _ in case.params})
+    show_case_col = any(case.case_id for case in cases) and (
+        not param_keys or len({_format_param_label(case) for case in cases}) < len(cases)
+    )
     has_reasons = any(case.reason and case.status in ("todo", "skipped", "broken") for case in cases)
-    headers = [escape_md_inline(key) for key in param_keys] + ["Status"]
+    headers = (["Case"] if show_case_col else []) + [escape_md_inline(key) for key in param_keys] + ["Status"]
     if has_reasons:
         headers.append("Details")
 
     rows: list[list[str]] = []
     for case in cases:
         param_map = dict(case.params)
-        row = [
+        row: list[str] = [format_code_span(case.case_id or "", in_table=True)] if show_case_col else []
+        row.extend(
             format_code_span(_format_value_display(param_map[key]), in_table=True) if key in param_map else ""
             for key in param_keys
-        ]
+        )
         row.append(_format_status(case.status))
         if has_reasons:
             reason_text = escape_md_inline(case.reason) if case.reason and case.status != "implemented" else ""
@@ -301,7 +322,11 @@ def _render_modules_section(modules: tuple[ModuleSummary, ...]) -> list[str]:
     return ["", "## Modules", "", *_render_table(headers, rows, right_align=right_align)]
 
 
-def _render_open_items_section(open_items: tuple[OpenItem, ...]) -> list[str]:
+def _render_open_items_section(
+    open_items: tuple[OpenItem, ...],
+    *,
+    anchors_by_module: Mapping[str, Mapping[str, str]],
+) -> list[str]:
     has_details = any(item.reason for item in open_items)
     open_headers = ["Status", "Module", "Claim"] + (["Details"] if has_details else [])
     open_rows: list[list[str]] = []
@@ -312,7 +337,8 @@ def _render_open_items_section(open_items: tuple[OpenItem, ...]) -> list[str]:
         label = (
             f"{escape_md_heading(item.claim_id, escape_pipes=True)}: {title_cell}" if item.id_explicit else title_cell
         )
-        claim_target = f"{mod_file}#{item.anchor}" if item.anchor else mod_file
+        anchor = anchors_by_module.get(item.module_slug, {}).get(item.claim_id, "")
+        claim_target = f"{mod_file}#{anchor}" if anchor else mod_file
         claim_link = f"[{label}]({claim_target})"
         row = [_format_status(item.status), mod_link, claim_link]
         if has_details:
@@ -370,7 +396,12 @@ def render_module_markdown(report: ModuleReport, *, rootpath: Path, claims_dir: 
     return "\n".join(lines) + "\n"
 
 
-def render_index_markdown(report: IndexReport, *, has_context: bool = False) -> str:
+def render_index_markdown(
+    report: IndexReport,
+    *,
+    modules: Sequence[ModuleReport] = (),
+    has_context: bool = False,
+) -> str:
     """Render deterministic, `dprint`-clean GFM for `claims/README.md`."""
     lines = ["# Claims"]
     if has_context:
@@ -379,7 +410,8 @@ def render_index_markdown(report: IndexReport, *, has_context: bool = False) -> 
     if report.modules:
         lines.extend(_render_modules_section(report.modules))
     if report.open_items:
-        lines.extend(_render_open_items_section(report.open_items))
+        anchors_by_module = {mod.slug: compute_module_claim_anchors(mod) for mod in modules}
+        lines.extend(_render_open_items_section(report.open_items, anchors_by_module=anchors_by_module))
     if report.tags:
         lines.extend(_render_tags_section(report.tags))
     return "\n".join(lines) + "\n"

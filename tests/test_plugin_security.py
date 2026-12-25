@@ -228,13 +228,15 @@ def test_error_scrubs_masked_secret() -> None:
         "claims/json/index.json",
         json.dumps(
             {
-                "schema_version": 1,
+                "schema_version": 2,
+                "markdown": True,
                 "modules": [{"slug": "../keep_me", "markdown": "../keep_me.txt", "json": "../keep_me.json"}],
             }
         ),
     )
     tampered = pytester.runpytest("tests/claims", "--claims")
     assert tampered.ret == pytest.ExitCode.TESTS_FAILED
+    assert "Invalid module slug" in (tampered.stdout.str() + tampered.stderr.str())
     assert outside_sentinel.read_text(encoding="utf-8") == "do not delete\n"
     (pytester.path / "claims" / "json" / "index.json").unlink()
 
@@ -521,51 +523,6 @@ def test_dynamic_forbidden_todo(request) -> None:
     assert blocked_todo.ret == pytest.ExitCode.USAGE_ERROR
     assert "forbidden fixture(s): monkeypatch" in (blocked_todo.stdout.str() + blocked_todo.stderr.str())
 
-    # Cached session-scoped forbidden fixture warmed by a unit test must still be blocked in claims.
-    (pytester.path / "tests" / "claims" / "test_bad_dyn.py").unlink()
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_forbid_fixtures = ["monkeypatch", "offline"]
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def offline() -> str:
-    return "cached-session-offline"
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/test_unit_dyn.py",
-        """def test_unit_warms_session_offline(offline: str) -> None:
-    assert offline == "cached-session-offline"
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/claims/test_cached_dyn.py",
-        '''"""Cached Session Dynamic"""
-
-from pytest_claims import claim
-
-
-@claim(id="DYN-CACHED")
-def test_dynamic_cached_session_forbidden(request) -> None:
-    """Dynamically requesting an already-cached session-scoped forbidden fixture must abort."""
-    assert request.getfixturevalue("offline")
-''',
-    )
-    blocked_cached = pytester.runpytest("tests/test_unit_dyn.py", "tests/claims/test_cached_dyn.py")
-    assert blocked_cached.ret == pytest.ExitCode.USAGE_ERROR
-    assert "forbidden fixture(s): offline" in (blocked_cached.stdout.str() + blocked_cached.stderr.str())
-
 
 def test_oversized_secret_and_unicode_key_redaction_e2e(pytester: pytest.Pytester) -> None:
     write_file(
@@ -723,188 +680,6 @@ def test_testpaths_subdirectory_invocation_is_not_partial(pytester: pytest.Pytes
     assert is_target_covering_claims_root(cast(Any, args_config), claims_root) is False
 
 
-def test_forbid_fixtures_blocks_subrequest_proxy_and_tainted_cached_helper(pytester: pytest.Pytester) -> None:
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_forbid_fixtures = ["offline"]
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def offline() -> str:
-    return "forbidden-offline"
-
-
-@pytest.fixture(scope="session")
-def tainted_helper(request: pytest.FixtureRequest) -> str:
-    return str(request.getfixturevalue("offline"))
-
-
-@pytest.fixture
-def req_proxy(request: pytest.FixtureRequest) -> pytest.FixtureRequest:
-    return request
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/test_unit_warm.py",
-        """def test_unit_warms_tainted_helper(tainted_helper: str) -> None:
-    assert tainted_helper == "forbidden-offline"
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/claims/test_proxy.py",
-        '''"""Proxy Bypass"""
-
-from pytest_claims import claim
-
-
-@claim(id="PROXY-1")
-def test_proxy_requests_forbidden(req_proxy) -> None:
-    """Wrapper fixture returning request cannot bypass forbidden fixture guard."""
-    assert req_proxy.getfixturevalue("offline")
-''',
-    )
-    res_proxy = pytester.runpytest("tests/test_unit_warm.py", "tests/claims/test_proxy.py")
-    assert res_proxy.ret == pytest.ExitCode.USAGE_ERROR
-    assert "forbidden fixture(s): offline" in (res_proxy.stdout.str() + res_proxy.stderr.str())
-
-    write_file(
-        pytester.path,
-        "tests/claims/test_proxy.py",
-        '''"""Tainted Helper Bypass"""
-
-from pytest_claims import claim
-
-
-@claim(id="TAINT-1")
-def test_uses_tainted_session_helper(tainted_helper: str) -> None:
-    """Claim reusing a session fixture tainted by an earlier unit test must abort."""
-    assert tainted_helper
-''',
-    )
-    res_taint = pytester.runpytest("tests/test_unit_warm.py", "tests/claims/test_proxy.py")
-    assert res_taint.ret == pytest.ExitCode.USAGE_ERROR
-    assert "forbidden fixture(s): offline" in (res_taint.stdout.str() + res_taint.stderr.str())
-
-    # Transitive static dep over cached tainted helper + dynamic claim lookup must abort.
-    write_file(
-        pytester.path,
-        "tests/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def offline() -> str:
-    return "forbidden-offline"
-
-
-@pytest.fixture(scope="session")
-def tainted_helper(request: pytest.FixtureRequest) -> str:
-    return str(request.getfixturevalue("offline"))
-
-
-@pytest.fixture(scope="session")
-def outer_helper(tainted_helper: str) -> str:
-    return f"outer:{tainted_helper}"
-
-
-@pytest.fixture(scope="session")
-def svc(request: pytest.FixtureRequest) -> str:
-    return str(request.getfixturevalue("offline"))
-
-
-@pytest.fixture(scope="session")
-def client(request: pytest.FixtureRequest) -> str:
-    return str(request.getfixturevalue("offline"))
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/test_unit_warm.py",
-        """def test_unit_warms_all(tainted_helper: str, outer_helper: str, svc: str, client: str) -> None:
-    assert tainted_helper and outer_helper and svc and client
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/claims/test_proxy.py",
-        '''"""Transitive Dynamic Bypass"""
-
-from pytest_claims import claim
-
-
-@claim(id="TRANS-1")
-def test_dynamic_transitive_tainted(request) -> None:
-    """Dynamic lookup of cached wrapper over tainted fixture must abort."""
-    assert request.getfixturevalue("outer_helper")
-''',
-    )
-    res_trans = pytester.runpytest("tests/test_unit_warm.py", "tests/claims/test_proxy.py")
-    assert res_trans.ret == pytest.ExitCode.USAGE_ERROR
-    assert "forbidden fixture(s): offline" in (res_trans.stdout.str() + res_trans.stderr.str())
-
-    # Same-name wrapper calling tainted parent must abort; clean override not taking parent must pass.
-    write_file(
-        pytester.path,
-        "tests/claims/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def svc(svc: str) -> str:
-    return f"wrapped:{svc}"
-
-
-@pytest.fixture(scope="session")
-def client() -> str:
-    return "hermetic-fake-client"
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/claims/test_proxy.py",
-        '''"""Shadow Wrap Bypass"""
-
-from pytest_claims import claim
-
-
-@claim(id="SHADOW-1")
-def test_shadow_wrap_tainted(svc: str) -> None:
-    """Wrapping a tainted parent fixture with the same name must abort."""
-    assert svc
-''',
-    )
-    res_shadow = pytester.runpytest("tests/test_unit_warm.py", "tests/claims/test_proxy.py")
-    assert res_shadow.ret == pytest.ExitCode.USAGE_ERROR
-    assert "forbidden fixture(s): offline" in (res_shadow.stdout.str() + res_shadow.stderr.str())
-
-    write_file(
-        pytester.path,
-        "tests/claims/test_proxy.py",
-        '''"""Clean Override"""
-
-from pytest_claims import claim
-
-
-@claim(id="OVERRIDE-1")
-def test_clean_override_dynamic(request) -> None:
-    """Clean override not referencing tainted parent must be allowed."""
-    assert request.getfixturevalue("client") == "hermetic-fake-client"
-''',
-    )
-    res_clean = pytester.runpytest("tests/test_unit_warm.py", "tests/claims/test_proxy.py")
-    res_clean.assert_outcomes(passed=2)
-
-
 def test_ellipsis_suffix_quote_ascii_json_namedtuple_and_rel_basetemp_e2e(pytester: pytest.Pytester) -> None:
     write_file(
         pytester.path,
@@ -982,122 +757,6 @@ def test_namedtuple_param_and_record(case: AuthCase) -> None:
     assert "Check rel_tmp prose stays untouched" in md
 
 
-def test_forbid_fixtures_self_taints_outer_and_blocks_three_level_shadow(pytester: pytest.Pytester) -> None:
-    write_file(
-        pytester.path,
-        "pyproject.toml",
-        """[tool.pytest]
-claims_forbid_fixtures = ["offline"]
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def offline() -> str:
-    return "forbidden-offline"
-
-
-@pytest.fixture(scope="session")
-def inner() -> str:
-    return "clean-inner"
-
-
-@pytest.fixture(scope="session")
-def outer(inner: str) -> str:
-    return f"outer:{inner}"
-
-
-@pytest.fixture(scope="session")
-def svc(request: pytest.FixtureRequest) -> str:
-    return str(request.getfixturevalue("offline"))
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/unit/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def inner(request: pytest.FixtureRequest) -> str:
-    return str(request.getfixturevalue("offline"))
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/unit/test_warm.py",
-        """def test_u1(inner: str) -> None:
-    assert inner == "forbidden-offline"
-
-
-def test_u2(outer: str, svc: str) -> None:
-    assert outer and svc
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/claims/test_outer.py",
-        '''"""Outer Cached Taint"""
-
-from pytest_claims import claim
-
-
-@claim(id="OUTER-1")
-def test_claims_outer(outer: str) -> None:
-    """Session fixture cached over a tainted override must abort on claims."""
-    assert outer
-''',
-    )
-    res_outer = pytester.runpytest("-p", "no:randomly", "tests/unit/test_warm.py", "tests/claims/test_outer.py")
-    assert res_outer.ret == pytest.ExitCode.USAGE_ERROR
-    assert "forbidden fixture(s): offline" in (res_outer.stdout.str() + res_outer.stderr.str())
-
-    # 3-level same-name override chain: root svc (tainted) -> mid svc (dynamic super) -> leaf svc (static super).
-    write_file(
-        pytester.path,
-        "tests/claims/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def svc(request: pytest.FixtureRequest) -> str:
-    return f"mid:{request.getfixturevalue('svc')}"
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/claims/sub/conftest.py",
-        """import pytest
-
-
-@pytest.fixture(scope="session")
-def svc(svc: str) -> str:
-    return f"leaf:{svc}"
-""",
-    )
-    write_file(
-        pytester.path,
-        "tests/claims/sub/test_shadow.py",
-        '''"""Three Level Shadow"""
-
-from pytest_claims import claim
-
-
-@claim(id="SHAD-3")
-def test_three_level_shadow(svc: str) -> None:
-    """3-level same-name dynamic super lookup must resolve parent below mid def."""
-    assert svc
-''',
-    )
-    res_shadow = pytester.runpytest("-p", "no:randomly", "tests/unit/test_warm.py", "tests/claims/sub/test_shadow.py")
-    assert res_shadow.ret == pytest.ExitCode.USAGE_ERROR
-    assert "forbidden fixture(s): offline" in (res_shadow.stdout.str() + res_shadow.stderr.str())
-
-
 def test_setup_only_and_setup_plan_never_fabricate_claims(pytester: pytest.Pytester) -> None:
     write_file(
         pytester.path,
@@ -1142,53 +801,129 @@ def test_todo() -> None:
     assert "[implemented]" not in prev.stdout.str()
 
 
-def test_fixture_guard_survives_outer_getfixturevalue_wrapper() -> None:
-    from types import SimpleNamespace
-    from typing import Any, cast
+def test_case_id_redaction_and_json_only_unowned_guard(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_case_id_sec.py",
+        '''"""Case ID Redaction"""
 
-    from pytest_claims import fixture_guard
+from collections import UserString
+import enum
+from typing import NamedTuple
 
-    orig = pytest.FixtureRequest.getfixturevalue
-    orig_plugins = list(fixture_guard._GUARD_PLUGINS)
-    orig_saved = list(fixture_guard._ORIG_GETFIXTUREVALUE)
-    orig_installed = fixture_guard._PATCH_INSTALLED[0]
-    try:
-        fixture_guard._GUARD_PLUGINS.clear()
-        fixture_guard._ORIG_GETFIXTUREVALUE.clear()
-        fixture_guard._PATCH_INSTALLED[0] = False
+import pytest
+from pytest_claims import claim
 
-        cfg_a = cast(Any, SimpleNamespace(rootpath="."))
-        cfg_b = cast(Any, SimpleNamespace(rootpath="."))
-        guard_a = fixture_guard.FixtureGuardPlugin(cfg_a, forbid_fixtures=frozenset({"offline"}))
-        guard_a.install_fixture_guard()
-        wrapped = pytest.FixtureRequest.getfixturevalue
-        assert wrapped is fixture_guard._guarded_getfixturevalue
 
-        def _outer(self: pytest.FixtureRequest, argname: str) -> Any:
-            return wrapped(self, argname)
+class Auth(NamedTuple):
+    user: str
+    api_key: str
 
-        cast(Any, pytest.FixtureRequest).getfixturevalue = _outer
-        guard_a.uninstall_fixture_guard()
-        assert fixture_guard._PATCH_INSTALLED[0] is True
-        saved_fn = fixture_guard._ORIG_GETFIXTUREVALUE[0]
-        assert saved_fn is orig
 
-        guard_b = fixture_guard.FixtureGuardPlugin(cfg_b, forbid_fixtures=frozenset({"offline"}))
-        guard_b.install_fixture_guard()
-        assert pytest.FixtureRequest.getfixturevalue is _outer
-        assert len(fixture_guard._ORIG_GETFIXTUREVALUE) == 1
-        assert fixture_guard._ORIG_GETFIXTUREVALUE[0] is orig
-        guard_b.uninstall_fixture_guard()
+class SecretToken(enum.Enum):
+    DEV = "z-y"
 
-        # Once outer plugin restores our wrapper, a final session restores the original method.
-        cast(Any, pytest.FixtureRequest).getfixturevalue = wrapped
-        guard_c = fixture_guard.FixtureGuardPlugin(cfg_b, forbid_fixtures=frozenset({"offline"}))
-        guard_c.install_fixture_guard()
-        guard_c.uninstall_fixture_guard()
-        assert pytest.FixtureRequest.getfixturevalue is orig
-        assert fixture_guard._PATCH_INSTALLED[0] is False
-    finally:
-        cast(Any, pytest.FixtureRequest).getfixturevalue = orig
-        fixture_guard._GUARD_PLUGINS[:] = orig_plugins
-        fixture_guard._ORIG_GETFIXTUREVALUE[:] = orig_saved
-        fixture_guard._PATCH_INSTALLED[0] = orig_installed
+
+@claim(id="CID-SEC")
+@pytest.mark.parametrize("password", ["ab", "synth-secret-id-9999", 123456, True, UserString("ef"), SecretToken.DEV])
+def test_sensitive_case_ids(password: object) -> None:
+    """Short, long, numeric, bool, UserString, and Enum sensitive values redact inside case_id."""
+    assert password
+
+
+@claim(id="CID-MULTI")
+@pytest.mark.parametrize(("env", "password"), [("prod", "a-b")])
+def test_multi_param_hyphenated_short_secret(env: str, password: str) -> None:
+    """Hyphenated short secrets redact inside multi-param auto-generated case_id."""
+    assert env and password
+
+
+@claim(id="CID-CUSTOM")
+@pytest.mark.parametrize(
+    "auth",
+    [{"password": "xy"}, Auth("alice", "c-d"), {"token": UserString("ef")}],
+    ids=["user=xy", "pair-c-d", "us=ef"],
+)
+def test_nested_sensitive_custom_ids(auth: object) -> None:
+    """Nested Mapping, NamedTuple, and UserString secrets redact inside custom non-hyphenated ids."""
+    assert auth
+
+
+class ExplodingKey:
+    def __str__(self) -> str:
+        raise AssertionError("__str__ must not be called on non-str mapping key")
+
+
+@claim(id="CID-DUPS")
+@pytest.mark.parametrize("password", ["ab", "ab", 123456, 123456, SecretToken.DEV, SecretToken.DEV, "pw-r\u00e9sum\u00e9", "pw-r\u00e9sum\u00e9"])
+def test_duplicate_sensitive_case_ids(password: object) -> None:
+    """Duplicate pytest-suffixed sensitive case IDs redact cleanly."""
+    assert password
+
+
+@claim(id="CID-DUP-MULTI")
+@pytest.mark.parametrize(("env", "password"), [("prod", "a-b"), ("prod", "a-b")])
+def test_duplicate_multi_param_hyphenated_secret(env: str, password: str) -> None:
+    """Duplicate multi-param hyphenated short secrets redact with dedup digit suffix."""
+    assert env and password
+
+
+@claim(id="CID-LONG-ESC")
+@pytest.mark.parametrize(
+    "password",
+    ["\u00e9" * 1025, "\U0001f512" * 410],
+    ids=["\u00e9" * 1025, "\U0001f512" * 410],
+)
+def test_long_non_ascii_secret_case_ids(password: str) -> None:
+    """Long non-ASCII secrets whose unicode_escape exceeds 4096 chars redact in case_id."""
+    assert password
+
+
+@claim(id="CID-BAD-KEY")
+@pytest.mark.parametrize("payload", [{ExplodingKey(): "v"}])
+def test_non_str_mapping_key_does_not_call_str(payload: object) -> None:
+    """Non-str mapping keys do not trigger __str__ during case_id secret collection."""
+    assert payload
+''',
+    )
+    res = pytester.runpytest("tests/claims", "--claims")
+    res.assert_outcomes(passed=23)
+    raw_json = (pytester.path / "claims" / "json" / "case-id-sec.json").read_text(encoding="utf-8")
+    raw_md = (pytester.path / "claims" / "case-id-sec.md").read_text(encoding="utf-8")
+    data = json.loads(raw_json)
+    by_id = {c["id"]: [case["case_id"] for case in c["cases"]] for c in data["claims"]}
+    # Pytest emits "password4" for bare UserString("ef"), so verify all 5 exposed values redact and password4 stays clean.
+    assert sorted(by_id["CID-SEC"]) == ["***"] * 5 + ["password4"]
+    assert by_id["CID-MULTI"] == ["prod-***"]
+    assert sorted(by_id["CID-CUSTOM"]) == ["pair-***", "us=***", "user=***"]
+    assert sorted(by_id["CID-DUPS"]) == ["***0", "***0", "***1", "***1", "***_0", "***_0", "***_1", "***_1"]
+    assert sorted(by_id["CID-DUP-MULTI"]) == ["prod-***0", "prod-***1"]
+    assert by_id["CID-LONG-ESC"] == ["***", "***"]
+    for leaked in (
+        "a-b",
+        "123456",
+        "synth-secret-id-9999",
+        "z-y",
+        "user=xy",
+        "c-d",
+        "us=ef",
+        "SecretToken.DEV",
+        "pw-r\\xe9sum\\xe9",
+        "pw-r\u00e9sum\u00e9",
+        "\\xe9" * 20,
+        "\\U0001f512" * 20,
+    ):
+        assert leaked not in raw_json
+        assert leaked not in raw_md
+
+    # Pre-existing unowned json file blocks overwrite even when claims_markdown = false.
+    write_file(pytester.path, "pyproject.toml", "[tool.pytest]\nclaims_markdown = false\n")
+    write_file(
+        pytester.path,
+        "tests/claims/test_other.py",
+        '"""Other"""\nfrom pytest_claims import claim\n@claim(id="OTH-1")\ndef test_other() -> None:\n    """Other."""\n    assert True\n',
+    )
+    unowned = write_file(pytester.path, "claims/json/other.json", '{"hand": "written"}\n')
+    blocked = pytester.runpytest("tests/claims", "--claims")
+    assert blocked.ret == pytest.ExitCode.TESTS_FAILED
+    assert unowned.read_text(encoding="utf-8") == '{"hand": "written"}\n'

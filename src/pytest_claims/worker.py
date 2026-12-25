@@ -2,19 +2,33 @@
 
 from __future__ import annotations
 
+import enum
 import inspect
 import os
-from collections.abc import Mapping, Sequence
+import re
+from collections import UserString
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pytest_claims.api import MaskedValue
 from pytest_claims.collector import CallCollector
 from pytest_claims.markers import ParsedMark, extract_first_error_line
 from pytest_claims.models import STATUS_SEVERITY, ClaimStatus, JsonValue, SourceLocation, worst_status
-from pytest_claims.redaction import sanitize_single_line, should_mask_entry
+from pytest_claims.redaction import (
+    MAX_RECORD_DEPTH,
+    MAX_SECRET_HARVEST_NODES,
+    MIN_TRANSIENT_SECRET_LEN,
+    REDACTED_PLACEHOLDER,
+    bounded_bytes_prefix,
+    is_general_sequence_or_set,
+    namedtuple_fields,
+    sanitize_single_line,
+    should_mask_entry,
+)
 from pytest_claims.sanitize import normalize_parametrize_value, scrub_json_value
 from pytest_claims.text import (
     MAX_RAW_CAPTURE_LEN,
@@ -25,6 +39,7 @@ from pytest_claims.text import (
     sanitize_docstring,
     sanitize_heading_text,
     split_pep257_docstring,
+    strip_unsafe_unicode,
 )
 from pytest_claims.wire import ClaimWireMeta
 
@@ -50,9 +65,21 @@ class ParsedClaimMeta:
     is_hypothesis: bool
     param_secrets: frozenset[str]
 
-    def to_wire_meta(self, *, scrubbed_params: tuple[tuple[str, JsonValue], ...] | None = None) -> ClaimWireMeta:
+    def to_wire_meta(
+        self,
+        *,
+        scrubbed_params: tuple[tuple[str, JsonValue], ...] | None = None,
+        scrubbed_case_id: str | None = None,
+    ) -> ClaimWireMeta:
         """Build the typed wire metadata envelope ready for `user_properties`."""
-        return replace(self.wire, params=scrubbed_params) if scrubbed_params is not None else self.wire
+        if scrubbed_params is None and scrubbed_case_id is None:
+            return self.wire
+        updates: dict[str, object] = {}
+        if scrubbed_params is not None:
+            updates["params"] = scrubbed_params
+        if scrubbed_case_id is not None:
+            updates["case_id"] = scrubbed_case_id
+        return replace(self.wire, **updates)
 
 
 @dataclass(slots=True)
@@ -117,29 +144,160 @@ def _resolve_source_location(item: pytest.Item, rootpath: Path, *, include_lines
     return SourceLocation(path=rel_posix, line=line)
 
 
+def _add_case_id_secret_str(text: str, short_out: set[str], long_out: set[str]) -> None:
+    if not text:
+        return
+    for candidate in (
+        text,
+        strip_unsafe_unicode(text, multiline=False),
+        text.encode("unicode_escape").decode("ascii") if not text.isascii() else "",
+    ):
+        if not candidate:
+            continue
+        if len(candidate) < MIN_TRANSIENT_SECRET_LEN:
+            if len(short_out) < MAX_SECRET_HARVEST_NODES:
+                short_out.add(candidate)
+        elif len(long_out) < MAX_SECRET_HARVEST_NODES:
+            long_out.add(candidate)
+
+
+def _collect_case_id_secret_leaf(raw_val: object, short_out: set[str], long_out: set[str]) -> None:
+    if isinstance(raw_val, (bool, int, float, str, UserString)):
+        _add_case_id_secret_str(str(raw_val), short_out, long_out)
+    elif isinstance(raw_val, (bytes, bytearray, memoryview)):
+        raw_bytes = bounded_bytes_prefix(raw_val)
+        _add_case_id_secret_str(raw_bytes.decode("utf-8", errors="ignore"), short_out, long_out)
+        _add_case_id_secret_str(repr(raw_bytes)[2:-1], short_out, long_out)
+    elif isinstance(raw_val, Path):
+        _add_case_id_secret_str(raw_val.as_posix(), short_out, long_out)
+        _add_case_id_secret_str(str(raw_val), short_out, long_out)
+
+
+@dataclass(slots=True)
+class _CaseIdSecretCtx:
+    short_out: set[str]
+    long_out: set[str]
+    budget: list[int]
+
+
+def _collect_case_id_secret_mapping(
+    raw_val: Mapping[object, object],
+    ctx: _CaseIdSecretCtx,
+    *,
+    force: bool,
+    depth: int,
+) -> None:
+    for k, v in raw_val.items():
+        if ctx.budget[0] <= 0:
+            break
+        child_force = force or (isinstance(k, (str, UserString)) and should_mask_entry(str(k), v))
+        _collect_case_id_secrets(v, ctx, force=child_force, depth=depth + 1)
+
+
+def _collect_case_id_secret_seq(
+    raw_val: Iterable[object],
+    ctx: _CaseIdSecretCtx,
+    *,
+    force: bool,
+    depth: int,
+) -> None:
+    fields = namedtuple_fields(raw_val)
+    for idx, item in enumerate(raw_val):
+        if ctx.budget[0] <= 0:
+            break
+        field_name = fields[idx] if fields is not None else None
+        child_force = force or (field_name is not None and should_mask_entry(field_name, item))
+        _collect_case_id_secrets(item, ctx, force=child_force, depth=depth + 1)
+
+
+def _collect_case_id_secrets(
+    raw_val: object,
+    ctx: _CaseIdSecretCtx,
+    *,
+    force: bool = False,
+    depth: int = 0,
+) -> None:
+    if depth > MAX_RECORD_DEPTH or ctx.budget[0] <= 0:
+        return
+    if len(ctx.short_out) >= MAX_SECRET_HARVEST_NODES and len(ctx.long_out) >= MAX_SECRET_HARVEST_NODES:
+        return
+    ctx.budget[0] -= 1
+    if isinstance(raw_val, MaskedValue):
+        _collect_case_id_secrets(raw_val.raw, ctx, force=True, depth=depth + 1)
+        return
+    if isinstance(raw_val, enum.Enum):
+        if force:
+            _add_case_id_secret_str(str(raw_val), ctx.short_out, ctx.long_out)
+        _collect_case_id_secrets(raw_val.value, ctx, force=force, depth=depth + 1)
+        return
+    if isinstance(raw_val, Mapping):
+        _collect_case_id_secret_mapping(raw_val, ctx, force=force, depth=depth)
+        return
+    if is_general_sequence_or_set(raw_val) and isinstance(raw_val, Iterable):
+        _collect_case_id_secret_seq(raw_val, ctx, force=force, depth=depth)
+        return
+    if force:
+        _collect_case_id_secret_leaf(raw_val, ctx.short_out, ctx.long_out)
+
+
+def _scrub_case_id(
+    raw_id: str,
+    short_secrets: set[str],
+    case_id_long_secrets: set[str],
+    scrubber: PathScrubber,
+) -> str | None:
+    if not raw_id:
+        return None
+    raw_clean = strip_unsafe_unicode(raw_id, multiline=False)
+    if not raw_clean:
+        return None
+    if raw_clean in short_secrets or raw_clean in case_id_long_secrets:
+        return REDACTED_PLACEHOLDER
+    cleaned = sanitize_single_line(raw_clean, scrubber, max_len=MAX_RAW_CAPTURE_LEN, secret_values=case_id_long_secrets)
+    if cleaned and short_secrets:
+        ordered = sorted(short_secrets, key=lambda s: (-len(s), s))
+        pattern = re.compile(
+            r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(s) for s in ordered) + r")(?:(?![A-Za-z0-9])|(?=\d+$))"
+        )
+        cleaned = pattern.sub(REDACTED_PLACEHOLDER, cleaned)
+    return cleaned or None
+
+
 def _extract_parametrize_params(
     item: pytest.Item,
     scrubber: PathScrubber,
-) -> tuple[bool, tuple[tuple[str, JsonValue], ...], frozenset[str]]:
+) -> tuple[bool, str | None, tuple[tuple[str, JsonValue], ...], frozenset[str]]:
     callspec = getattr(item, "callspec", None)
     if callspec is None:
-        return False, (), frozenset()
+        return False, None, (), frozenset()
     secret_sink: set[str] = set()
+    short_secrets: set[str] = set()
+    long_secrets: set[str] = set()
     captured: list[tuple[str, JsonValue]] = []
     for key in sorted(callspec.params):
         clean_key = sanitize_single_line(str(key), scrubber, max_len=MAX_RAW_CAPTURE_LEN)
         raw_val = callspec.params[key]
+        is_masked = should_mask_entry(str(key), raw_val)
+        _collect_case_id_secrets(
+            raw_val,
+            _CaseIdSecretCtx(short_secrets, long_secrets, [MAX_SECRET_HARVEST_NODES]),
+            force=is_masked,
+        )
         ok, norm = normalize_parametrize_value(
             raw_val,
             scrubber,
-            force_mask=should_mask_entry(str(key), raw_val),
+            force_mask=is_masked,
             secret_sink=secret_sink,
             max_len=MAX_RAW_CAPTURE_LEN,
         )
         if ok:
             captured.append((clean_key, norm))
     captured = [(k, scrub_json_value(v, secret_sink, scrubber, max_len=MAX_RAW_CAPTURE_LEN)) for k, v in captured]
-    return True, tuple(captured), frozenset(secret_sink)
+    raw_id = getattr(callspec, "id", None)
+    case_id = (
+        _scrub_case_id(str(raw_id), short_secrets, secret_sink | long_secrets, scrubber) if raw_id is not None else None
+    )
+    return True, case_id, tuple(captured), frozenset(secret_sink)
 
 
 def is_hypothesis_item(item: pytest.Item) -> bool:
@@ -238,13 +396,14 @@ def build_claim_meta(item: pytest.Item, parsed: ParsedMark, state: CollectionSta
         )
     state.owner_signatures[owner_key] = sig
 
-    is_parametrized, params, param_secrets = _extract_parametrize_params(item, state.scrubber)
+    is_parametrized, case_id, params, param_secrets = _extract_parametrize_params(item, state.scrubber)
     clean_tags = tuple(
         cleaned for tag in parsed.tags if (cleaned := sanitize_single_line(tag, state.scrubber, max_len=64))
     )
     clean_reason = sanitize_single_line(parsed.reason, state.scrubber) if parsed.reason is not None else None
     wire = ClaimWireMeta(
         base_declared_status=parsed.base_status,
+        case_id=case_id,
         claim_id=claim_id,
         declared_status=parsed.status,
         id_explicit=parsed.claim_id is not None,

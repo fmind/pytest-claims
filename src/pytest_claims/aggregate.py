@@ -6,7 +6,6 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from pytest_claims.markdown import compute_module_claim_anchors
 from pytest_claims.models import (
     STATUS_SEVERITY,
     CaseRecord,
@@ -16,7 +15,6 @@ from pytest_claims.models import (
     ModuleReport,
     ModuleSummary,
     OpenItem,
-    OutputFormat,
     RecordEntry,
     StatusCounts,
     StepRecord,
@@ -56,11 +54,11 @@ def extract_module_summary(description: str, *, max_len: int = 140) -> str:
     return collapsed[: max_len - 3].rstrip() + "..."
 
 
-def case_sort_key(case: CaseRecord) -> tuple[str, str, str, str, str]:
+def case_sort_key(case: CaseRecord) -> tuple[str, str, str, str, str, str]:
     """Return a deterministic sort key for a single case record."""
     steps_key = json.dumps([s.to_dict() for s in case.steps], sort_keys=True, separators=(",", ":"), allow_nan=False)
     recs_key = json.dumps([r.to_dict() for r in case.records], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return (canonical_params_key(case), case.status, case.reason or "", steps_key, recs_key)
+    return (canonical_params_key(case), case.case_id or "", case.status, case.reason or "", steps_key, recs_key)
 
 
 def _group_executions_by_owner(
@@ -97,6 +95,7 @@ def _build_claim_record(
             steps=ex.steps,
             records=ex.records,
             reason=ex.reason,
+            case_id=ex.meta.case_id,
         )
         paired.append((case, ex.meta))
     if not paired:
@@ -139,10 +138,9 @@ def _build_claim_record(
     return meta.slug, meta.module_title, meta.module_description, claim_record
 
 
-def _collect_open_items(modules: Sequence[ModuleReport], *, include_markdown: bool) -> tuple[OpenItem, ...]:
+def _collect_open_items(modules: Sequence[ModuleReport]) -> tuple[OpenItem, ...]:
     open_items: list[OpenItem] = []
     for mod in modules:
-        anchors = compute_module_claim_anchors(mod) if include_markdown else {}
         for claim in mod.claims:
             if claim.status not in ("broken", "todo"):
                 continue
@@ -158,7 +156,6 @@ def _collect_open_items(modules: Sequence[ModuleReport], *, include_markdown: bo
                     id_explicit=claim.id_explicit,
                     title=claim.title,
                     status=claim.status,
-                    anchor=anchors.get(claim.id, ""),
                     reason=reason,
                 )
             )
@@ -175,7 +172,7 @@ def _collect_tag_summaries(modules: Sequence[ModuleReport]) -> tuple[TagSummary,
     return tuple(TagSummary(tag=tag, counts=StatusCounts.from_statuses(by_tag[tag])) for tag in sorted(by_tag))
 
 
-def _build_index_report(modules: Sequence[ModuleReport], *, formats: tuple[OutputFormat, ...]) -> IndexReport:
+def _build_index_report(modules: Sequence[ModuleReport], *, markdown: bool) -> IndexReport:
     return IndexReport(
         counts=StatusCounts.from_statuses(c.status for mod in modules for c in mod.claims),
         modules=tuple(
@@ -187,16 +184,16 @@ def _build_index_report(modules: Sequence[ModuleReport], *, formats: tuple[Outpu
             )
             for m in modules
         ),
-        open_items=_collect_open_items(modules, include_markdown=("markdown" in formats)),
+        open_items=_collect_open_items(modules),
         tags=_collect_tag_summaries(modules),
-        formats=formats,
+        markdown=markdown,
     )
 
 
 def build_reports(
     executions: Mapping[str, NodeExecution],
     *,
-    formats: tuple[OutputFormat, ...],
+    markdown: bool = True,
 ) -> tuple[list[ModuleReport], IndexReport]:
     """Aggregate normalized per-node executions into deterministic module and index reports."""
     by_module: dict[str, list[ClaimRecord]] = {}
@@ -228,4 +225,4 @@ def build_reports(
             ModuleReport(slug=slug, title=mod_title, description=mod_desc, counts=counts, claims=tuple(claims))
         )
 
-    return modules, _build_index_report(modules, formats=formats)
+    return modules, _build_index_report(modules, markdown=markdown)

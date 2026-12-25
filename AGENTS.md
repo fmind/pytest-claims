@@ -16,7 +16,7 @@ Generated reports under `claims/` are committed living specifications verified v
 
 ### Fail-closed safety
 
-- **Strict placement and CLI guards**: Reject `@claim` outside `--claims-root`, reject `claims_forbid_fixtures` (such as `monkeypatch`) under `claims_root` even on plain `pytest`, and reject modifier flags without `--claims`, `--claims-check`, or `--claims-preview`.
+- **Strict placement and CLI guards**: Reject `@claim` outside `--claims-root`, reject `claims_forbid_fixtures` (such as `monkeypatch`) under `claims_root` even on plain `pytest` via public pytest APIs (`item.fixturenames` and `pytest_fixture_setup`, excluding already-cached session/module dynamic `getfixturevalue` lookups), and reject modifier flags without `--claims`, `--claims-check`, or `--claims-preview`.
 - **Worker-side redaction**: Scrub secrets, local paths, and hostile Unicode eagerly on workers before `TestReport.user_properties`.
 - **Safe Markdown, plain JSON**: Keep JSON plain while neutralizing active Markdown and HTML at render time, preserving balanced inline code spans in headings, steps, and notes.
 - **Confined, validated storage**: Confine `--claims-dir` and `--claims-root` inside the repository root and validate `claims/json/index.json` `modules` without following symlinks before pruning or checking.
@@ -25,7 +25,7 @@ Generated reports under `claims/` are committed living specifications verified v
 ### Strict typing and determinism
 
 - **Strict Python 3.12+ typing**: Maintain Python `>=3.12` compatibility and clean `ty` checks with zero inline overrides.
-- **Stable public formats**: Preserve status-free stable Markdown anchors, configurable `claims_formats`, and opt-in `claims_source_lines`.
+- **Stable public formats**: Preserve status-free stable Markdown anchors, `claims_markdown` toggle with always-emitted `json/index.json`, and opt-in `claims_source_lines`.
 - **Parallel and order parity**: Keep pytest 9 `subtests` and `pytest-xdist` controller aggregation deterministic, emitting `dprint`-clean, byte-identical output under `pytest-randomly`.
 
 ## Commands
@@ -42,7 +42,7 @@ Generated reports under `claims/` are committed living specifications verified v
 
 ## Layout
 
-- **`src/pytest_claims/`**: Public API, models/wire codecs, markers, worker redaction/sanitizer, Markdown/JSON renderers, target guards, confined `fs` helpers, atomic storage, pytest plugin, and packaged JSON Schema v1.
+- **`src/pytest_claims/`**: Public API, models, wire codecs, collector, markers, opt-in fixture guard, worker redaction/sanitizer, Markdown/JSON renderers, target guards, confined `fs` helpers, atomic storage, pytest plugin, and packaged JSON Schema v2.
 - **`tests/` & `tests/claims/`**: Offline unit and `pytester` suites, fixture projects in `tests/fixtures/`, and dogfooded `@claim` specs rendered into `claims/`.
 - **`.agents/skills/`**: Repo release workflow (`release`).
 - **Docs**: [README.md](README.md), [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), and [docs/assets/overview.svg](docs/assets/overview.svg).

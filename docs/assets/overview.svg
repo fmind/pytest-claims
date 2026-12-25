@@ -1,7 +1,7 @@
 <!-- Docs: https://developer.mozilla.org/en-US/docs/Web/SVG -->
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="356" viewBox="0 0 960 356" role="img" aria-labelledby="title desc">
 <title id="title">How pytest-claims turns Python acceptance tests into Markdown and JSON living specifications</title>
-<desc id="desc">Black-box acceptance tests in tests/claims/ use @claim with PEP 257 docstrings, step() for nested checks, record() for typed facts, and masked() for explicit redaction. Running pytest 9 with the pytest-claims plugin applies [tool.pytest] configuration (claims_root, claims_dir, claims_formats) across two main modes: --claims writes and prunes reports, and --claims-check verifies CI drift without writing to disk, while --claims-preview prints rendered Markdown to stdout. Worker-side secret redaction, path confinement, and xdist controller aggregation ensure fail-closed deterministic output into claims/README.md, claims/&lt;slug&gt;.md, and claims/json/*.json validated against Schema v1.</desc>
+<desc id="desc">Black-box acceptance tests in tests/claims/ use @claim with PEP 257 docstrings, step() for nested checks, record() for typed facts, and masked() for explicit redaction. Running pytest 9 with the pytest-claims plugin applies [tool.pytest] configuration (claims_root, claims_dir, claims_markdown) across two main modes: --claims writes and prunes reports, and --claims-check verifies CI drift without writing to disk, while --claims-preview prints rendered Markdown or JSON to stdout. Worker-side secret redaction, path confinement, and xdist controller aggregation ensure fail-closed deterministic output into claims/README.md, claims/&lt;slug&gt;.md, and claims/json/*.json validated against Schema v2.</desc>
 <defs>
 <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="arrowhead" d="M0 0 L10 5 L0 10 Z"/></marker>
 <style>
@@ -53,7 +53,7 @@ text { font-family: "Google Sans", "Google Sans Text", Roboto, "Segoe UI", Helve
 <rect class="box" x="320" y="60" width="320" height="264" rx="14"/>
 <rect class="config" x="340" y="78" width="280" height="54" rx="10"/>
 <text class="code" x="480" y="100" text-anchor="middle" style="font-size:14px;font-weight:700">[tool.pytest]</text>
-<text class="muted" x="480" y="120" text-anchor="middle">claims_root, claims_dir, claims_formats</text>
+<text class="muted" x="480" y="120" text-anchor="middle">claims_root, claims_dir, claims_markdown</text>
 <g text-anchor="middle">
 <rect class="tile" x="340" y="146" width="134" height="56" rx="10"/>
 <text class="code tile-title" x="407" y="169">--claims</text>
@@ -83,7 +83,7 @@ text { font-family: "Google Sans", "Google Sans Text", Roboto, "Segoe UI", Helve
 <text class="out-title" x="816" y="187">Module specs</text>
 <text class="muted" x="816" y="207"><tspan class="code">&lt;slug&gt;.md</tspan> · stable links</text>
 <rect class="chip" x="704" y="233" width="224" height="54" rx="12"/>
-<text class="out-title" x="816" y="255">JSON &amp; Schema v1</text>
+<text class="out-title" x="816" y="255">JSON &amp; Schema v2</text>
 <text class="muted" x="816" y="275"><tspan class="code">json/*.json</tspan> · RFC 8259</text>
 </g>
 </svg>

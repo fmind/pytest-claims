@@ -96,7 +96,7 @@
     "total": 2
   },
   "description": "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "privacy",
   "title": "Privacy"
 }

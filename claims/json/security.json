@@ -145,7 +145,7 @@
     "total": 3
   },
   "description": "Repository confinement, tampered index rejection, Markdown safety, and partial-run guards.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "security",
   "title": "Security"
 }

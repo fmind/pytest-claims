@@ -12,7 +12,7 @@ Deterministic Markdown and JSON claim generation across layouts, seeds, and work
 | ------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | [implemented] |                             | [RPT-CONFIG: Custom `claims_root`, `claims_dir`, and opt-in `claims_source_lines` configure layouts in `pyproject.toml`](#rpt-config-custom-claims_root-claims_dir-and-opt-in-claims_source_lines-configure-layouts-in-pyprojecttoml)                    | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
 | [implemented] |                             | [RPT-PAIRED: Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain unit tests](#rpt-paired-generating-claims-produces-markdown-in-claims-and-json-in-claimsjson-while-excluding-plain-unit-tests)            | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
-| [implemented] |                             | [RPT-PREVIEW: `pytest -m claims`, `--claims-preview`, and `claims_formats` streamline local workflows without disk noise](#rpt-preview-pytest--m-claims---claims-preview-and-claims_formats-streamline-local-workflows-without-disk-noise)               | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
+| [implemented] |                             | [RPT-PREVIEW: `pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows](#rpt-preview-pytest--m-claims---claims-previewjson-and-claims_markdown-streamline-local-and-ci-workflows)                          | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
 | [implemented] |                             | [RPT-PRUNE: Regenerating reports prunes removed modules while leaving hand-written files untouched](#rpt-prune-regenerating-reports-prunes-removed-modules-while-leaving-hand-written-files-untouched)                                                   | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
 | [implemented] | Determinism & Parallel Runs | [RPT-DETERM: Generated Markdown and JSON files are byte-identical across random seeds and sequential vs parallel xdist runs](#rpt-determ-generated-markdown-and-json-files-are-byte-identical-across-random-seeds-and-sequential-vs-parallel-xdist-runs) | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
 
@@ -52,27 +52,28 @@ Steps:
 Records:
 
 - Verified paired Markdown, JSON, and read-only drift detection
-- `schema_version`: `1`
+- `schema_version`: `2`
 
 Metadata:
 
 - Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py)
 - Tags: `cli` `reporting`
 
-## RPT-PREVIEW: `pytest -m claims`, `--claims-preview`, and `claims_formats` streamline local workflows without disk noise
+## RPT-PREVIEW: `pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows
 
 Status: [implemented]
 
 Steps:
 
-- [x] Select only claims via pytest -m claims and preview Markdown without writing files
-- [x] Emit Markdown-only output when claims_formats omits json
+- [x] Select only claims via pytest -m claims and preview Markdown or JSON without writing files
+- [x] Emit JSON-only output when claims_markdown is false while preserving ownership manifest
 
 Records:
 
 - `marker`: `claims`
 - `preview_writes`: `0`
-- `formats`: `["markdown"]`
+- `preview_formats`: `["markdown", "json"]`
+- `markdown`: `false`
 
 Metadata:
 

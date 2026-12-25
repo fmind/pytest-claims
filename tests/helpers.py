@@ -51,12 +51,12 @@ def assert_dprint_clean(project_dir: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def assert_matches_v1_schema(payload: dict[str, Any], *, kind: str) -> None:
-    """Validate emitted JSON payloads against the packaged Draft 2020-12 JSON Schema."""
+def assert_matches_v2_schema(payload: dict[str, Any], *, kind: str) -> None:
+    """Validate emitted JSON payloads against the packaged Draft 2020-12 JSON Schema v2."""
     schema = json.loads(schema_path().read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)
     Draft202012Validator(schema).validate(payload)
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
     if kind == "index":
         assert "modules" in payload
     else:

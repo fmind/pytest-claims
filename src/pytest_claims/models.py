@@ -7,12 +7,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 CLAIM_MARKER = "claims"
-
-OutputFormat = Literal["json", "markdown"]
-VALID_FORMATS: frozenset[str] = frozenset({"json", "markdown"})
-DEFAULT_FORMATS: tuple[OutputFormat, ...] = ("json", "markdown")
 
 DeclaredStatus = Literal["implemented", "todo", "skipped"]
 ClaimStatus = Literal["implemented", "todo", "skipped", "broken"]
@@ -32,6 +28,17 @@ RESERVED_SLUGS: frozenset[str] = frozenset({"context", "index", "readme"})
 
 type JsonScalar = bool | int | float | str | None
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
+
+
+def coerce_json_value(raw: object) -> JsonValue:
+    """Coerce untrusted primitive payloads into JSON-safe values."""
+    if raw is None or isinstance(raw, (bool, int, float, str)):
+        return raw
+    if isinstance(raw, list):
+        return [coerce_json_value(item) for item in raw]
+    if isinstance(raw, Mapping):
+        return {str(k): coerce_json_value(v) for k, v in raw.items()}
+    return str(raw)
 
 
 def worst_status(statuses: Iterable[ClaimStatus]) -> ClaimStatus:
@@ -139,8 +146,6 @@ class RecordEntry:
         """Deserialize from a primitive mapping."""
         raw_key = data.get("key")
         if raw_key is not None:
-            from pytest_claims.wire import coerce_json_value  # noqa: PLC0415 # keep wire codec decoupled from models
-
             return cls(key=str(raw_key), value=coerce_json_value(data.get("value")))
         return cls(text=str(data.get("text", "")))
 
@@ -213,16 +218,20 @@ class CaseRecord:
     steps: tuple[StepRecord, ...] = ()
     records: tuple[RecordEntry, ...] = ()
     reason: str | None = None
+    case_id: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to JSON representation."""
-        return {
+        payload: dict[str, object] = {
             "params": dict(self.params),
             "reason": self.reason,
             "records": [entry.to_dict() for entry in self.records],
             "status": self.status,
             "steps": [step.to_dict() for step in self.steps],
         }
+        if self.case_id:
+            payload["case_id"] = self.case_id
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,13 +367,11 @@ class OpenItem:
     id_explicit: bool
     title: str
     status: ClaimStatus
-    anchor: str
     reason: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to `json/index.json` open-item entry."""
         return {
-            "anchor": self.anchor,
             "id": self.claim_id,
             "id_explicit": self.id_explicit,
             "module_slug": self.module_slug,
@@ -398,42 +405,31 @@ class IndexReport:
     modules: tuple[ModuleSummary, ...]
     open_items: tuple[OpenItem, ...] = ()
     tags: tuple[TagSummary, ...] = ()
-    formats: tuple[OutputFormat, ...] = DEFAULT_FORMATS
+    markdown: bool = True
 
     def to_dict(self) -> dict[str, object]:
         """Serialize to `json/index.json` payload."""
-        include_markdown = "markdown" in self.formats
         return {
             "counts": self.counts.to_dict(),
-            "formats": list(self.formats),
-            "modules": [module.to_dict(include_markdown=include_markdown) for module in self.modules],
+            "markdown": self.markdown,
+            "modules": [module.to_dict(include_markdown=self.markdown) for module in self.modules],
             "open_items": [item.to_dict() for item in self.open_items],
             "schema_version": SCHEMA_VERSION,
             "tags": [tag.to_dict() for tag in self.tags],
         }
 
 
-# Re-export wire codecs for backwards compatibility with callers importing from pytest_claims.models.
-from pytest_claims.wire import (  # noqa: E402 # re-export after model definitions to avoid circular import
-    ClaimWireMeta,
-    PhasePayload,
-    coerce_json_value,
-)
-
 __all__ = [
     "CLAIM_MARKER",
     "DECLARED_STATUSES",
-    "DEFAULT_FORMATS",
     "RESERVED_SLUGS",
     "SCHEMA_VERSION",
     "STATUS_SEVERITY",
-    "VALID_FORMATS",
     "VALID_ID_RE",
     "VALID_SLUG_RE",
     "CaseRecord",
     "ClaimRecord",
     "ClaimStatus",
-    "ClaimWireMeta",
     "DeclaredStatus",
     "IndexReport",
     "JsonScalar",
@@ -441,8 +437,6 @@ __all__ = [
     "ModuleReport",
     "ModuleSummary",
     "OpenItem",
-    "OutputFormat",
-    "PhasePayload",
     "RecordEntry",
     "SourceLocation",
     "StatusCounts",

@@ -9,8 +9,8 @@ from pytest_claims.models import SCHEMA_VERSION
 
 
 def schema_path() -> Path:
-    """Return the path to the packaged Draft 2020-12 JSON Schema (`schemas/v1.json`)."""
-    return Path(__file__).resolve().parent / "schemas" / "v1.json"
+    """Return the path to the packaged Draft 2020-12 JSON Schema (`schemas/v2.json`)."""
+    return Path(__file__).resolve().parent / "schemas" / "v2.json"
 
 
 __all__ = [

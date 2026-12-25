@@ -59,7 +59,7 @@
             },
             {
               "key": "schema_version",
-              "value": 1
+              "value": 2
             }
           ],
           "status": "implemented",
@@ -106,21 +106,26 @@
               "value": 0
             },
             {
-              "key": "formats",
+              "key": "preview_formats",
               "value": [
-                "markdown"
+                "markdown",
+                "json"
               ]
+            },
+            {
+              "key": "markdown",
+              "value": false
             }
           ],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Select only claims via pytest -m claims and preview Markdown without writing files"
+              "title": "Select only claims via pytest -m claims and preview Markdown or JSON without writing files"
             },
             {
               "status": "passed",
-              "title": "Emit Markdown-only output when claims_formats omits json"
+              "title": "Emit JSON-only output when claims_markdown is false while preserving ownership manifest"
             }
           ]
         }
@@ -128,7 +133,7 @@
       "declared_status": "implemented",
       "id": "RPT-PREVIEW",
       "id_explicit": true,
-      "qualname": "test_marker_selection_preview_and_formats",
+      "qualname": "test_marker_selection_preview_and_markdown_toggle",
       "section": null,
       "source": {
         "path": "tests/claims/test_reporting.py"
@@ -139,7 +144,7 @@
         "cli",
         "reporting"
       ],
-      "title": "`pytest -m claims`, `--claims-preview`, and `claims_formats` streamline local workflows without disk noise"
+      "title": "`pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows"
     },
     {
       "cases": [
@@ -242,7 +247,7 @@
     "total": 5
   },
   "description": "Deterministic Markdown and JSON claim generation across layouts, seeds, and workers.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "reporting",
   "title": "Reporting"
 }

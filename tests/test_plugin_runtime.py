@@ -346,11 +346,11 @@ def test_xdist_testnodedown_uses_max_for_deselected_and_collection_skipped(tmp_p
         cast(Any, config),
         ReporterConfig(
             check_only=False,
-            preview_only=False,
+            preview_format=None,
             draft=False,
             claims_root=tmp_path / "tests" / "claims",
             claims_dir=tmp_path / "claims",
-            formats=("json", "markdown"),
+            markdown=True,
         ),
     )
     for initial, deselected, skipped in ((3, 2, 1), (1, 0, 0), (2, 1, 0)):
@@ -645,6 +645,30 @@ def test_hypothesis_masks_secret_in_error(x: str) -> None:
     frozen_map = {entry.key: entry.value for entry in normal_collector.freeze_records() if entry.key is not None}
     assert first_val not in str(frozen_map)
     assert frozen_map["note"] == "saw ***"
+
+
+def test_plain_pytest_validates_record_types_eagerly(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_eager.py",
+        '''"""Eager Record Types"""
+
+from pytest_claims import claim, record
+
+
+class OpaqueObj:
+    pass
+
+
+@claim(id="EAGER-1")
+def test_bad_record_without_claims_flag() -> None:
+    """Rejects arbitrary objects passed to record() even on plain pytest."""
+    record(obj=OpaqueObj())
+''',
+    )
+    res = pytester.runpytest("tests/claims")
+    assert res.ret == pytest.ExitCode.TESTS_FAILED
+    assert "JSON-safe scalars" in res.stdout.str()
 
 
 def test_transitive_tmp_path_wrapper_fixture_is_deterministic(pytester: pytest.Pytester) -> None:

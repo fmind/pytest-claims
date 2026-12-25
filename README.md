@@ -33,7 +33,7 @@ mindmap
     Outputs
       claims Markdown
       claims JSON
-      Draft 2020-12 schema
+      Draft 2020-12 schema v2
     Safety
       Auto redaction
       Path confinement
@@ -144,13 +144,13 @@ def test_example() -> None:
 schema = schema_path()
 ```
 
-| Helper        | Purpose                                                                                       |
-| :------------ | :-------------------------------------------------------------------------------------------- |
-| `claim`       | Marks a claim test and registers the `claims` marker (IDs, status, reason, tags)              |
-| `step`        | Records nested steps across sync/async tests (safe no-op outside report modes and Hypothesis) |
-| `record`      | Attaches notes and deterministic key-value facts (rejects arbitrary object reprs)             |
-| `masked`      | Replaces a sensitive value with `***` and scrubs matching text in that test                   |
-| `schema_path` | Returns the path to the packaged Draft 2020-12 JSON Schema                                    |
+| Helper        | Purpose                                                                                                            |
+| :------------ | :----------------------------------------------------------------------------------------------------------------- |
+| `claim`       | Marks a claim test and registers the `claims` marker (IDs, status, reason, tags)                                   |
+| `step`        | Records nested steps in `call` across sync/async tests (no-op outside report modes, Hypothesis, and fixture setup) |
+| `record`      | Attaches notes and deterministic key-value facts (`call`-only; validates JSON-safe types even on plain `pytest`)   |
+| `masked`      | Replaces a sensitive value with `***` and scrubs matching text in that test                                        |
+| `schema_path` | Returns the path to the packaged Draft 2020-12 JSON Schema                                                         |
 
 Also exported with inline annotations: `MaskedValue`, `RecordValue`, and `SCHEMA_VERSION`.
 
@@ -160,33 +160,33 @@ Also exported with inline annotations: `MaskedValue`, `RecordValue`, and `SCHEMA
 [tool.pytest]
 claims_root = "tests/claims"
 claims_dir = "claims"
-claims_formats = ["markdown", "json"]
+claims_markdown = true
 claims_source_lines = false
 claims_forbid_fixtures = []
 ```
 
-| Option                   | Default                | Behavior                                                     |
-| :----------------------- | :--------------------- | :----------------------------------------------------------- |
-| `claims_root`            | `"tests/claims"`       | Directory of claim tests inside the repo root                |
-| `claims_dir`             | `"claims"`             | Output directory for generated reports inside the repo root  |
-| `claims_formats`         | `["markdown", "json"]` | Output formats (omitting `json` disables stale-file pruning) |
-| `claims_source_lines`    | `false`                | Include line numbers in links and JSON                       |
-| `claims_forbid_fixtures` | `[]`                   | Fixtures blocked inside claim tests (such as `monkeypatch`)  |
+| Option                   | Default          | Behavior                                                                                       |
+| :----------------------- | :--------------- | :--------------------------------------------------------------------------------------------- |
+| `claims_root`            | `"tests/claims"` | Directory of claim tests inside the repo root                                                  |
+| `claims_dir`             | `"claims"`       | Output directory for generated reports inside the repo root                                    |
+| `claims_markdown`        | `true`           | Emit Markdown specs alongside `json/` (`json/index.json` is always emitted)                    |
+| `claims_source_lines`    | `false`          | Include line numbers in links and JSON                                                         |
+| `claims_forbid_fixtures` | `[]`             | Blocks static, transitive, autouse, and uncached dynamic fixtures (not cached session lookups) |
 
-| Flag                | Behavior                                                             |
-| :------------------ | :------------------------------------------------------------------- |
-| `--claims`          | Generate Markdown and JSON reports and prune stale files             |
-| `--claims-check`    | Verify committed reports match test results without writing          |
-| `--claims-preview`  | Print rendered Markdown to stdout without writing (supports filters) |
-| `--claims-dir=DIR`  | Override output directory inside the repo root                       |
-| `--claims-root=DIR` | Override claim test directory inside the repo root                   |
-| `--claims-draft`    | Allow full runs when every claim is still marked `todo`              |
+| Flag                        | Behavior                                                                       |
+| :-------------------------- | :----------------------------------------------------------------------------- |
+| `--claims`                  | Generate JSON and optional Markdown reports and prune stale owned files        |
+| `--claims-check`            | Verify committed reports match test results without writing                    |
+| `--claims-preview[=FORMAT]` | Print rendered `markdown` (default) or `json` preview to stdout without writes |
+| `--claims-dir=DIR`          | Override output directory inside the repo root                                 |
+| `--claims-root=DIR`         | Override claim test directory inside the repo root                             |
+| `--claims-draft`            | Allow full runs when every claim is still marked `todo`                        |
 
 **Monorepos and Windows**: Pass `--rootdir=.` when invoking `-c subdir/pyproject.toml`, and add `* text=auto eol=lf` in `.gitattributes` on Windows.
 
-**Switching formats**: When enabling `json` after a Markdown-only run, remove previously generated `.md` files in `claims/` once before running `--claims` because untracked files are never overwritten.
+**v0.2 breaking changes**: Replaced `claims_formats` with `claims_markdown = true` so `json/index.json` always tracks ownership and protects unowned files, bumped JSON reports to Schema v2 (`markdown` bool, optional `case_id` on `case_record`, removed `open_items[].anchor`), simplified `claims_forbid_fixtures` to public pytest APIs (`item.fixturenames` and `pytest_fixture_setup`, which blocks static, transitive, autouse, and uncached dynamic setup rather than already-cached session/module `request.getfixturevalue(...)` lookups), and validated `record()` value types eagerly even without `--claims`.
 
-JSON reports (`claims/json/index.json` and `claims/json/<slug>.json`) validate against [JSON Schema v1](https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v1.json).
+JSON reports (`claims/json/index.json` and `claims/json/<slug>.json`) validate against [JSON Schema v2](https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v2.json).
 
 Skip `pytest-claims` for screenshots, videos, timing histograms, trend dashboards, Python < 3.12, or pytest < 9.0.
 

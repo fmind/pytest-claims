@@ -1,17 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v1.json",
-  "title": "pytest-claims v1 report",
-  "description": "Schema for deterministic claims/json/index.json and claims/json/<slug>.json reports emitted by pytest-claims (schema_version 1).",
+  "$id": "https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v2.json",
+  "title": "pytest-claims v2 report",
+  "description": "Schema for deterministic claims/json/index.json and claims/json/<slug>.json reports emitted by pytest-claims (schema_version 2).",
   "oneOf": [
     { "$ref": "#/$defs/index_report" },
     { "$ref": "#/$defs/module_report" }
   ],
   "$defs": {
-    "output_format": {
-      "type": "string",
-      "enum": ["json", "markdown"]
-    },
     "claim_status": {
       "type": "string",
       "enum": ["implemented", "todo", "skipped", "broken"]
@@ -84,6 +80,7 @@
       "additionalProperties": false,
       "required": ["params", "reason", "records", "status", "steps"],
       "properties": {
+        "case_id": { "type": "string", "minLength": 1 },
         "params": {
           "type": "object",
           "additionalProperties": true
@@ -160,9 +157,8 @@
     "open_item": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["anchor", "id", "id_explicit", "module_slug", "module_title", "reason", "status", "title"],
+      "required": ["id", "id_explicit", "module_slug", "module_title", "reason", "status", "title"],
       "properties": {
-        "anchor": { "type": "string" },
         "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
         "id_explicit": { "type": "boolean" },
         "module_slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
@@ -184,15 +180,10 @@
     "index_report": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["counts", "formats", "modules", "open_items", "schema_version", "tags"],
+      "required": ["counts", "markdown", "modules", "open_items", "schema_version", "tags"],
       "properties": {
         "counts": { "$ref": "#/$defs/status_counts" },
-        "formats": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": { "$ref": "#/$defs/output_format" }
-        },
+        "markdown": { "type": "boolean" },
         "modules": {
           "type": "array",
           "items": { "$ref": "#/$defs/module_summary" }
@@ -201,7 +192,7 @@
           "type": "array",
           "items": { "$ref": "#/$defs/open_item" }
         },
-        "schema_version": { "const": 1 },
+        "schema_version": { "const": 2 },
         "tags": {
           "type": "array",
           "items": { "$ref": "#/$defs/tag_summary" }
@@ -219,7 +210,7 @@
         },
         "counts": { "$ref": "#/$defs/status_counts" },
         "description": { "type": "string" },
-        "schema_version": { "const": 1 },
+        "schema_version": { "const": 2 },
         "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
         "title": { "type": "string", "minLength": 1 }
       }

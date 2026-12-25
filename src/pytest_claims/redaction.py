@@ -5,14 +5,16 @@ from __future__ import annotations
 import enum
 import json
 import re
+import struct
 from collections import UserString
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 
 from pytest_claims.api import MaskedValue
 from pytest_claims.text import (
     CAMEL_BOUNDARY_RE,
+    MAX_RAW_CAPTURE_LEN,
     MAX_STRING_LEN,
     TRUNCATION_MARKER,
     PathScrubber,
@@ -95,6 +97,7 @@ __all__ = [
     "MIN_TRUNCATED_SECRET_PREFIX_LEN",
     "REDACTED_PLACEHOLDER",
     "augment_secrets_with_scrubber",
+    "bounded_bytes_prefix",
     "harvest_secrets",
     "is_general_sequence_or_set",
     "is_sensitive_key",
@@ -380,6 +383,79 @@ def _add_escaped_variants(raw: str, secret_sink: set[str]) -> None:
     json_ascii = json.dumps(raw, ensure_ascii=True)[1:-1]
     if json_ascii != raw and json_ascii != json_utf8:
         _add_repr_variants(json_ascii, secret_sink)
+    if not raw.isascii():
+        unicode_esc = raw.encode("unicode_escape").decode("ascii")
+        if unicode_esc != raw:
+            _add_repr_variants(unicode_esc, secret_sink)
+
+
+def _iter_nd_coords(shape: tuple[int, ...]) -> Iterator[tuple[int, ...]]:
+    if not shape or any(dim <= 0 for dim in shape):
+        return
+    coords = [0] * len(shape)
+    last_axis = len(shape) - 1
+    while True:
+        yield tuple(coords)
+        axis = last_axis
+        while axis >= 0:
+            coords[axis] += 1
+            if coords[axis] < shape[axis]:
+                break
+            coords[axis] = 0
+            axis -= 1
+        if axis < 0:
+            return
+
+
+def _copy_nd_memoryview_prefix(view: memoryview, out: bytearray, max_bytes: int) -> None:
+    if view.shape is None:
+        if view.nbytes <= max_bytes:
+            out.extend(view.tobytes()[: max_bytes - len(out)])
+        return
+    fmt = view.format
+    is_byte = fmt == "B"
+    for coord in _iter_nd_coords(view.shape):
+        val = view[coord]
+        if is_byte:
+            out.append(int(val))
+        else:
+            try:
+                out.extend(struct.pack(fmt, val))
+            except struct.error:
+                return
+        if len(out) >= max_bytes:
+            return
+
+
+def _copy_memoryview_prefix(view: memoryview, out: bytearray, max_bytes: int) -> None:
+    remaining = max_bytes - len(out)
+    if remaining <= 0 or view.nbytes == 0:
+        return
+    if view.c_contiguous:
+        out.extend(view.cast("B")[:remaining])
+        return
+    if view.ndim == 0:
+        out.extend(view.tobytes()[:remaining])
+        return
+    if view.ndim == 1:
+        count = max(1, (remaining + view.itemsize - 1) // max(1, view.itemsize))
+        out.extend(view[:count].tobytes()[:remaining])
+        return
+    _copy_nd_memoryview_prefix(view, out, max_bytes)
+
+
+def bounded_bytes_prefix(
+    raw: bytes | bytearray | memoryview,
+    max_bytes: int = MAX_RAW_CAPTURE_LEN,
+) -> bytes:
+    """Return at most the first `max_bytes` bytes without copying unbounded buffers."""
+    if max_bytes <= 0:
+        return b""
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw[:max_bytes])
+    out = bytearray()
+    _copy_memoryview_prefix(raw, out, max_bytes)
+    return bytes(out[:max_bytes])
 
 
 def _record_secret_string(raw: str, secret_sink: set[str]) -> None:
@@ -400,7 +476,7 @@ def _record_secret_leaf(raw: object, secret_sink: set[str]) -> bool:
         _record_secret_string(str(raw), secret_sink)
         return True
     if isinstance(raw, (bytes, bytearray, memoryview)):
-        raw_bytes = bytes(raw)
+        raw_bytes = bounded_bytes_prefix(raw)
         decoded = raw_bytes.decode("utf-8", errors="ignore")
         _record_secret_string(decoded, secret_sink)
         repr_body = repr(raw_bytes)[2:-1]
