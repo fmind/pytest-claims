@@ -86,6 +86,14 @@ run = [
   "lefthook install",
 ]
 
+[tasks.secure]
+description = "Run online security audits (weekly in security.yml)"
+output = "summary"
+run = [
+  { task = "vuln" },
+  "arbitre --online=strict --strict-exit",
+]
+
 [tasks.test]
 description = "Run the full offline test suite and verify claims/ matches without writing"
 env.TZ = "UTC"
@@ -96,8 +104,7 @@ description = "Upgrade Python deps, mise pins, GitHub Actions SHAs, and dprint p
 env = { UV_MALWARE_CHECK = "1" }
 run = [
   "uv sync --all-groups --upgrade",
-  "mise upgrade --local --bump",
-  "mise lock",
+  "dot tool mise upgrade",
   "arbitre update --apply",
   "dprint config update --minimum-dependency-age P2D --yes",
 ]
