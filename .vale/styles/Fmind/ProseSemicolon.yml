@@ -1,8 +1,40 @@
 # Docs: https://vale.sh/docs/topics/styles/
-# Non-blocking warning in general prose, promoted to error in skills and guides.
+# Hard error: split clauses into separate short sentences instead of using prose semicolons.
 extends: existence
 message: "Avoid prose semicolons ('%s'). Split into separate short sentences."
-level: warning
+level: error
 nonword: true
 tokens:
   - '(?:^|[\s(])[^&\s;|\x{00A0}\x{202F}]+[ \t\x{00A0}\x{202F}]*;[ \t\x{00A0}\x{202F}]+\S'
+tests:
+  - name: flags english prose semicolon
+    input: "First clause; second clause."
+    contains: Fmind.ProseSemicolon
+  - name: flags french spacing and narrow no-break space before semicolon
+    input: |
+      Point un ; point deux.
+
+      Point trois ; point quatre.
+    want: |
+      1:6:Fmind.ProseSemicolon:Avoid prose semicolons (' un ; p'). Split into separate short sentences.
+      3:6:Fmind.ProseSemicolon:Avoid prose semicolons (' trois ; p'). Split into separate short sentences.
+  - name: flags html prose semicolon but ignores style blocks
+    format: html
+    input: "<style>.a { color: red; }</style><p>First clause; second clause.</p>"
+    want: |
+      1:42:Fmind.ProseSemicolon:Avoid prose semicolons (' clause; s'). Split into separate short sentences.
+  - name: flags typst prose semicolon but ignores typst code
+    format: typ
+    input: |
+      #let x = (a: 1);
+      First clause; second clause.
+    want: |
+      2:6:Fmind.ProseSemicolon:Avoid prose semicolons (' clause; s'). Split into separate short sentences.
+  - name: ignores inline code, html entities, and standalone table cells
+    input: |
+      Avoid `a; b`, `a ; b`, and &amp; entities.
+
+      | Token | Value |
+      | --- | --- |
+      | Semicolon | ; |
+    want: ""

@@ -7,3 +7,35 @@ nonword: true
 tokens:
   - '[^\s—][ \t]*(?:—|&mdash;|&#8212;|&#x2014;)'
   - '(?:—|&mdash;|&#8212;|&#x2014;)[ \t]*[^\s—]'
+tests:
+  - name: flags em dash in markdown prose
+    input: "Shipped today — ready for review."
+    contains: Fmind.EmDash
+  - name: flags em dash in html prose, cells, and captions
+    format: html
+    input: |
+      <p>Update &mdash; ready now.</p>
+      <table><tr><td>Bad — text</td></tr></table>
+      <figure><figcaption>Caption — bad.</figcaption></figure>
+    want: |
+      1:9:Fmind.EmDash:Avoid em dashes in human copy; use a period, colon, comma, or parentheses.
+      2:18:Fmind.EmDash:Avoid em dashes in human copy; use a period, colon, comma, or parentheses.
+      3:27:Fmind.EmDash:Avoid em dashes in human copy; use a period, colon, comma, or parentheses.
+  - name: flags em dash in typst prose
+    format: typ
+    input: |
+      = Launch
+      Fast — clean launch.
+    contains: Fmind.EmDash
+  - name: allows standalone markdown table placeholder and inline code
+    input: |
+      Avoid `—` in prose.
+
+      | Metric | Value |
+      | --- | --- |
+      | Latency | — |
+    want: ""
+  - name: allows standalone html placeholders and code-like tags
+    format: html
+    input: "<!doctype html><p>Clean outcome.</p><code>&mdash;</code><kbd>Bad — text</kbd><samp>Bad — text</samp><table><tr><td>Latency</td><td>—</td><td>&mdash;</td></tr></table>"
+    want: ""

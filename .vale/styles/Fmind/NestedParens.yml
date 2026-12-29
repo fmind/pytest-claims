@@ -1,8 +1,29 @@
 # Docs: https://vale.sh/docs/topics/styles/
-# Non-blocking warning in general prose, promoted to error in skills and guides.
+# Hard error: flatten nested parentheses in prose.
 extends: existence
 message: "Avoid nested parentheses ('%s') in prose."
-level: warning
+level: error
 nonword: true
 tokens:
   - '\([^()\n]*\([^()\n]*\)'
+tests:
+  - name: flags nested parentheses in markdown prose
+    input: "Avoid (outer (inner)) notes."
+    contains: Fmind.NestedParens
+  - name: flags nested parentheses in html prose
+    format: html
+    input: "<p>Avoid (outer (inner)) notes.</p>"
+    contains: Fmind.NestedParens
+  - name: flags nested parentheses in typst prose but ignores typst code
+    format: typ
+    input: |
+      #set page(margin: (x: 1cm))
+      Avoid (outer (inner)) notes.
+    want: |
+      2:7:Fmind.NestedParens:Avoid nested parentheses ('(outer (inner)') in prose.
+  - name: allows single-level parentheses, markdown link parens, and inline code
+    input: |
+      Use plain text (one level) and [wiki](https://example.com/a_(b)) links (separate).
+
+      Escape `outer (inner)` inside inline code.
+    want: ""

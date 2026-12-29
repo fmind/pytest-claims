@@ -1,5 +1,5 @@
 # Docs: https://vale.sh/docs/topics/styles/
-# Hard errors: emojis (including status circles) look cluttered and artificial in human copy.
+# Hard error: emojis (including status circles) look cluttered and artificial in human copy.
 extends: existence
 message: "Drop emoji '%s'; state the point clearly in plain words or soft semantic styling."
 level: error
@@ -7,3 +7,23 @@ nonword: true
 tokens:
   - '[\x{1F300}-\x{1FAFF}]'
   - "[⚠⚡✅❌✨⚙☀★⭐⏪❗❓❤⏳]"
+tests:
+  - name: flags status circle and pictograph emoji in markdown
+    input: |
+      🟢 Status emoji in stakeholder prose.
+
+      🚀 Launch emoji also fails.
+    want: |
+      1:1:Fmind.StatusEmoji:Drop emoji '🟢'; state the point clearly in plain words or soft semantic styling.
+      3:1:Fmind.StatusEmoji:Drop emoji '🚀'; state the point clearly in plain words or soft semantic styling.
+  - name: flags symbol emoji in html
+    format: html
+    input: "<p>Status ✅ ready.</p>"
+    contains: Fmind.StatusEmoji
+  - name: flags emoji in typst prose
+    format: typ
+    input: "Clean launch 🚀."
+    contains: Fmind.StatusEmoji
+  - name: ignores emoji inside inline code
+    input: "Avoid `🚀` and `✅` in prose."
+    want: ""
