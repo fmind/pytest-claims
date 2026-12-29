@@ -23,7 +23,7 @@ STATUS_SEVERITY: dict[ClaimStatus, int] = {
 }
 
 VALID_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
-VALID_SLUG_RE = re.compile(r"\A[a-z0-9-]+\Z")
+VALID_SLUG_RE = re.compile(r"\A[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 RESERVED_SLUGS: frozenset[str] = frozenset({"context", "index", "readme"})
 
 type JsonScalar = bool | int | float | str | None

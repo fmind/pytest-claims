@@ -26,7 +26,9 @@ INDEX_JSON_REL = "json/index.json"
 JSON_SUBDIR = "json"
 MAX_DIFF_LINES = 40
 MAX_INDEX_JSON_BYTES = 1_048_576
-GENERATED_FILE_RE = re.compile(r"\A(?:README\.md|json/index\.json|[a-z0-9-]+\.md|json/[a-z0-9-]+\.json)\Z")
+GENERATED_FILE_RE = re.compile(
+    r"\A(?:README\.md|json/index\.json|[a-z0-9]+(?:-[a-z0-9]+)*\.md|json/[a-z0-9]+(?:-[a-z0-9]+)*\.json)\Z"
+)
 
 __all__ = [
     "CONTEXT_MD_REL",

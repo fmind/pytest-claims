@@ -147,9 +147,9 @@
       "required": ["counts", "json", "slug", "title"],
       "properties": {
         "counts": { "$ref": "#/$defs/status_counts" },
-        "json": { "type": "string", "pattern": "^json/[a-z0-9-]+\\.json$" },
-        "markdown": { "type": "string", "pattern": "^[a-z0-9-]+\\.md$" },
-        "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "json": { "type": "string", "pattern": "^json/[a-z0-9]+(?:-[a-z0-9]+)*\\.json$" },
+        "markdown": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*\\.md$" },
+        "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
         "summary": { "type": "string", "minLength": 1 },
         "title": { "type": "string", "minLength": 1 }
       }
@@ -161,7 +161,7 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
         "id_explicit": { "type": "boolean" },
-        "module_slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "module_slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
         "module_title": { "type": "string", "minLength": 1 },
         "reason": { "type": ["string", "null"] },
         "status": { "type": "string", "enum": ["broken", "todo"] },
@@ -211,7 +211,7 @@
         "counts": { "$ref": "#/$defs/status_counts" },
         "description": { "type": "string" },
         "schema_version": { "const": 2 },
-        "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
         "title": { "type": "string", "minLength": 1 }
       }
     }
