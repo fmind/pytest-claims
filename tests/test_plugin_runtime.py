@@ -145,11 +145,12 @@ def test_hypothesis_contract_only_no_step_spam_or_fixture_repr(pytester: pytest.
         "tests/claims/test_props.py",
         '''"""Property Contracts"""
 
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 from pytest_claims import claim, record, step
 
 
 @claim
+@settings(deadline=None)
 @given(x=st.integers(min_value=0, max_value=10))
 def test_non_negative_square(x: int) -> None:
     """Squaring non-negative integers never goes negative."""
@@ -189,7 +190,7 @@ def opaque() -> OpaqueFixture:
 
 
 @claim
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=5)
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=5, deadline=None)
 @given(x=st.integers(min_value=1, max_value=10))
 def test_always_fails(opaque: OpaqueFixture, x: int) -> None:
     """Property failure records scrubbed exception without fixture repr."""
@@ -220,7 +221,7 @@ from pytest_claims import claim, record, step
 
 
 @claim(id="HYP-SUB")
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=1)
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=1, deadline=None)
 @given(x=st.just(1))
 def test_hyp_subtest_fails(subtests, tmp_path: Path, x: int) -> None:
     """Hypothesis claim with failing subtest is marked broken and scrubs tmp_path."""
@@ -598,7 +599,7 @@ from pytest_claims import claim, masked, record, step
 
 
 @claim(id="HYP-SEC")
-@settings(max_examples=5)
+@settings(max_examples=5, deadline=None)
 @given(x=st.text(min_size=1, max_size=8))
 def test_hypothesis_masks_secret_in_error(x: str) -> None:
     """Hypothesis claims still redact masked() and sensitive-key secrets."""

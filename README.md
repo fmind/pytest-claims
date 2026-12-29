@@ -33,7 +33,7 @@ mindmap
     Outputs
       claims Markdown
       claims JSON
-      Draft 2020-12 schema v3
+      Draft 2020-12 schema v2
     Safety
       Auto redaction
       Path confinement
