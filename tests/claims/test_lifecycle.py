@@ -95,7 +95,7 @@ def test_skipped_broken_teardown_and_per_case_todo(write_project: WriteProject, 
 
 @claim(id="LIFE-ALWAYSON", tags=("lifecycle", "cli"))
 def test_always_on_guards_without_claims_flag(write_project: WriteProject, run_pytest: RunPytest) -> None:
-    """Plain `pytest` enforces lifecycle marks and rejects misplaced `@claim` tests or standalone modifier flags."""
+    """Plain `pytest` enforces lifecycle marks and rejects misplaced or undecorated claims and standalone modifier flags."""
     project = write_project(
         "always_on",
         {
@@ -112,9 +112,18 @@ def test_always_on_guards_without_claims_flag(write_project: WriteProject, run_p
         assert plain.returncode == 0, plain.stdout + plain.stderr
         assert not (project / "claims").exists()
 
-    with step("Verify modifier flags without --claims and @claim outside claims_root both fail fast"):
+    with step("Verify modifier flags, undecorated claims, and @claim outside claims_root all fail fast"):
         bad_flag = run_pytest(project, "--claims-draft")
         assert bad_flag.returncode == 4
+        undecorated_file = project / "tests" / "claims" / "test_unmarked.py"
+        undecorated_file.write_text(
+            '"""Unmarked"""\n\ndef test_missing() -> None:\n    assert True\n', encoding="utf-8"
+        )
+        undecorated = run_pytest(project)
+        assert undecorated.returncode == 4
+        assert "must be decorated with @claim" in undecorated.stderr
+        undecorated_file.unlink()
+
         (project / "tests" / "test_outside.py").write_text(
             'from pytest_claims import claim\n\n@claim("Outside")\ndef test_bad() -> None:\n    assert True\n',
             encoding="utf-8",
@@ -123,7 +132,7 @@ def test_always_on_guards_without_claims_flag(write_project: WriteProject, run_p
         assert misplaced.returncode == 4
         assert "outside claims root" in misplaced.stderr
 
-    record(strict_markers=True, misplaced_rejected=True)
+    record(strict_markers=True, undecorated_rejected=True, misplaced_rejected=True)
 
 
 @claim(id="LIFE-SUBTESTS", tags=("lifecycle", "pytest9"))

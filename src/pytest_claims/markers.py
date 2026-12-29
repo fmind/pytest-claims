@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pytest_claims.fs import confine_subdir
 from pytest_claims.models import (
     CLAIM_MARKER,
+    MAX_RAW_CAPTURE_LEN,
     DeclaredStatus,
     validate_claim_id,
     validate_claim_reason,
@@ -17,10 +20,42 @@ from pytest_claims.models import (
     validate_claim_title,
 )
 
-MAX_ERROR_LINE_LEN = 16_384
-
 PARSED_MARK_KEY: pytest.StashKey[ParsedMark] = pytest.StashKey()
 TODO_ITEM_KEY: pytest.StashKey[bool] = pytest.StashKey()
+
+
+class ClaimsRootMatcher:
+    """Lazy confined `claims_root` resolver and path-membership cache shared across session plugins."""
+
+    def __init__(self, config: pytest.Config, *, claims_root: Path | None = None) -> None:
+        """Create a shared matcher for one pytest session."""
+        self.config = config
+        self.raw_rootpath = Path(config.rootpath)
+        self._resolved_claims_root: Path | None = claims_root.resolve() if claims_root is not None else None
+        self._membership_cache: dict[Path, bool] = {}
+
+    def get_claims_root(self) -> tuple[str, Path]:
+        """Return `(raw_configured_root, confined_resolved_root)`, validating lazily on first access."""
+        raw_root_opt = self.config.getoption("--claims-root")
+        raw_root = str(self.config.getini("claims_root")) if raw_root_opt is None else str(raw_root_opt)
+        if self._resolved_claims_root is None:
+            try:
+                self._resolved_claims_root = confine_subdir(self.raw_rootpath, raw_root, option_name="--claims-root")
+            except ValueError as exc:
+                raise pytest.UsageError(str(exc)) from exc
+        return raw_root, self._resolved_claims_root
+
+    def contains(self, path: Path) -> bool:
+        """Return True when `path` resolves inside the confined `claims_root`."""
+        cached = self._membership_cache.get(path)
+        if cached is not None:
+            return cached
+        claims_root = self._resolved_claims_root
+        if claims_root is None:
+            _, claims_root = self.get_claims_root()
+        result = path.resolve().is_relative_to(claims_root)
+        self._membership_cache[path] = result
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,17 +152,17 @@ def extract_first_error_line(report: pytest.TestReport, call: pytest.CallInfo[An
     """Return a bounded single-line summary of the failure or skip reason."""
     if call.excinfo is not None:
         exc_type = call.excinfo.typename
-        exc_msg = str(call.excinfo.value).strip()
+        exc_msg = str(call.excinfo.value)[:MAX_RAW_CAPTURE_LEN].strip()
         if exc_msg:
-            first_line = exc_msg.splitlines()[0].strip()[:MAX_ERROR_LINE_LEN]
+            first_line = exc_msg.splitlines()[0].strip()
             return first_line if exc_type in ("AssertionError", "Skipped") else f"{exc_type}: {first_line}"
         return exc_type
     longrepr = report.longrepr
     if isinstance(longrepr, tuple) and len(longrepr) == 3:
-        return str(longrepr[2]).strip()[:MAX_ERROR_LINE_LEN]
+        return str(longrepr[2])[:MAX_RAW_CAPTURE_LEN].strip()
     if report.longreprtext:
-        for line in report.longreprtext.splitlines():
+        for line in report.longreprtext[:MAX_RAW_CAPTURE_LEN].splitlines():
             stripped = line.strip()
             if stripped:
-                return stripped[:MAX_ERROR_LINE_LEN]
+                return stripped
     return None

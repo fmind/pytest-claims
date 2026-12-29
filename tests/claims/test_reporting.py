@@ -43,11 +43,16 @@ def test_paired_markdown_and_json_generation(copy_fixture: CopyFixture, run_pyte
     assert index_data["tags"] == [
         {"counts": {"broken": 0, "implemented": 1, "skipped": 0, "todo": 0, "total": 1}, "tag": "rbac"}
     ]
+    assert index_md.startswith("# Claims\n")
     assert "## Tags" in index_md
-    assert "## RBAC-ADMIN: Admin can assign roles to other users\n\nStatus: [implemented]" in rbac_md
-    assert "Metadata:\n\n- Source: [`tests/claims/test_rbac.py`](../tests/claims/test_rbac.py)" in rbac_md
+    assert rbac_md.startswith("# RBAC\n")
+    assert "## RBAC-ADMIN: Admin can assign roles to other users\n\nAdmins grant editor privileges" in rbac_md
     assert "Steps:\n\n- [x] Grant editor role" in rbac_md
     assert "Records:\n\n- Assigned role cleanly\n- `role`: `editor`\n- `exit_code`: `0`" in rbac_md
+    assert (
+        "Status: [implemented] | Source: [`tests/claims/test_rbac.py`](../tests/claims/test_rbac.py) | Tags: `rbac`"
+        in rbac_md
+    )
     assert rbac_data["claims"][0]["id"] == "RBAC-ADMIN"
     assert rbac_data["claims"][0]["qualname"] == "test_admin_permissions"
 
@@ -108,7 +113,7 @@ def test_pyproject_configuration_and_source_lines(write_project: WriteProject, r
 
 @claim(id="RPT-PREVIEW", tags=("reporting", "cli"))
 def test_marker_selection_preview_and_markdown_toggle(write_project: WriteProject, run_pytest: RunPytest) -> None:
-    """`pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows."""
+    """`pytest -m claims`, `--claims-preview`, `--claims-preview-json`, and `claims_markdown` streamline local and CI workflows."""
     project = write_project(
         "preview_and_formats",
         {
@@ -129,7 +134,7 @@ def test_marker_selection_preview_and_markdown_toggle(write_project: WriteProjec
         assert "## DEMO-01: Demo claim" in selected.stdout
         assert not (project / "claims").exists()
 
-        json_preview = run_pytest(project, "-m", "claims", "--claims-preview=json")
+        json_preview = run_pytest(project, "-m", "claims", "--claims-preview-json")
         assert json_preview.returncode == 0, json_preview.stdout + json_preview.stderr
         assert "--- preview: json/demo.json ---" in json_preview.stdout
         assert '"schema_version": 2' in json_preview.stdout

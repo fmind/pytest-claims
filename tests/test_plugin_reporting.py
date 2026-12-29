@@ -114,6 +114,7 @@ def test_jwt_expiry() -> None:
         {"counts": {"broken": 0, "implemented": 2, "skipped": 0, "todo": 1, "total": 3}, "tag": "security"},
     ]
 
+    assert index_md.startswith("# Claims\n")
     assert "## Open Items" in index_md
     assert (
         "[Roles inherit permissions from parent roles](rbac.md#roles-inherit-permissions-from-parent-roles)" in index_md
@@ -124,21 +125,25 @@ def test_jwt_expiry() -> None:
 
     assert rbac_md.startswith("# RBAC\n\nRole-based access control rules for admins and editors.\n")
     assert "## Overview" in rbac_md
-    # Stable status-free anchors survive todo -> implemented transitions.
-    assert (
-        "[RBAC-01: Admin can set permissions to other users](#rbac-01-admin-can-set-permissions-to-other-users)"
-        in rbac_md
-    )
-    assert "## RBAC-01: Admin can set permissions to other users\n\nStatus: [implemented]" in rbac_md
+    # Stable status-free anchors survive todo -> implemented transitions, with split ID and Title columns.
+    assert "[RBAC-01](#rbac-01-admin-can-set-permissions-to-other-users)" in rbac_md
+    assert "| Admin can set permissions to other users" in rbac_md
+    assert "## RBAC-01: Admin can set permissions to other users\n\nWhen an admin is logged in" in rbac_md
     assert "Steps:\n\n- [x] Log in as admin\n  - [x] Grant editor role" in rbac_md
     assert "Records:\n\n- Admin granted editor role\n- `role`: `editor`\n- `exit_code`: `0`" in rbac_md
-    # Default claims_source_lines = false omits volatile #L<line>.
-    assert "Metadata:\n\n- Source: [`tests/claims/test_rbac.py`](../tests/claims/test_rbac.py)" in rbac_md
+    # Compact single-line footer omits volatile #L<line> by default.
+    assert (
+        "Status: [implemented] | Source: [`tests/claims/test_rbac.py`](../tests/claims/test_rbac.py) "
+        "| Tags: `rbac` `security`" in rbac_md
+    )
     assert "#L" not in rbac_md
     assert "## Role Hierarchy\n\nHierarchical role inheritance rules." in rbac_md
-    assert "### Roles inherit permissions from parent roles\n\nStatus: [todo]" in rbac_md
+    assert "### Roles inherit permissions from parent roles\n\nReason: Waiting on role hierarchy API" in rbac_md
     assert "RBAC-HIERARCHY-ROLE-INHERITANCE" not in rbac_md
-    assert "Reason: Waiting on role hierarchy API" in rbac_md
+    assert (
+        "Status: [todo] | Source: [`tests/claims/test_rbac.py`](../tests/claims/test_rbac.py) | Tags: `security`"
+        in rbac_md
+    )
 
     assert rbac_json["claims"][0]["id"] == "RBAC-01"
     assert rbac_json["claims"][0]["id_explicit"] is True
@@ -426,14 +431,18 @@ def test_sso() -> None:
     # Mutually exclusive flags fail fast.
     for combo in (
         ("--claims", "--claims-preview"),
+        ("--claims", "--claims-preview-json"),
         ("--claims-check", "--claims-preview"),
+        ("--claims-check", "--claims-preview-json"),
+        ("--claims-preview", "--claims-preview-json"),
         ("--claims-preview", "--claims-draft"),
+        ("--claims-preview-json", "--claims-draft"),
     ):
         bad = pytester.runpytest("tests/claims", *combo)
         assert bad.ret == pytest.ExitCode.USAGE_ERROR
 
 
-def test_schema_path_returns_packaged_v2_schema() -> None:
+def test_schema_path_returns_packaged_v3_schema() -> None:
     path = schema_path()
     assert path.is_file()
     parsed = json.loads(path.read_text(encoding="utf-8"))
@@ -501,11 +510,11 @@ class TestAuth:
     flat_md = (pytester.path / "claims" / "flat.md").read_text(encoding="utf-8")
     sec_md = (pytester.path / "claims" / "sectioned.md").read_text(encoding="utf-8")
 
-    assert "| Status | Claim | Source |" in flat_md or "| Status        | Claim" in flat_md
+    assert "| Status        | ID" in flat_md
     assert "| Section" not in flat_md
     assert "Section" in sec_md.split("## Overview", 1)[1].split("\n\n", 2)[1]
-    assert "| [implemented] | Auth Rules | [SEC-AUTH:" in sec_md
-    assert "| [implemented] |            | [SEC-TOP:" in sec_md
+    assert "| [implemented] | Auth Rules | [SEC-AUTH](#" in sec_md
+    assert "| [implemented] |            | [SEC-TOP](#" in sec_md
     assert_dprint_clean(pytester.path)
 
 
@@ -630,7 +639,7 @@ def test_readme_quickstart_executes_and_matches_generated_markdown(pytester: pyt
 
     rbac_md = (pytester.path / "claims" / "rbac.md").read_text(encoding="utf-8")
     assert "## RBAC-ADMIN: Admin can assign roles to other users" in rbac_md
-    assert "Status: [implemented]" in rbac_md
+    assert "Status: [implemented] | Source:" in rbac_md
     assert "- [x] Sign in as admin and grant `editor` role" in rbac_md
     assert "- `session_token`: `***`" in rbac_md
     assert "synth-token-1234" not in rbac_md
@@ -708,18 +717,18 @@ def test_preview_item() -> None:
     assert "--- preview: preview-cli.md ---" in bare.stdout.str()
     assert not (pytester.path / "claims").exists()
 
-    as_json = pytester.runpytest("--claims-preview=json", "tests/claims/test_preview_cli.py")
+    as_json = pytester.runpytest("--claims-preview-json", "tests/claims/test_preview_cli.py")
     as_json.assert_outcomes(passed=1)
     assert "--- preview: json/preview-cli.json ---" in as_json.stdout.str()
     assert '"schema_version": 2' in as_json.stdout.str()
     assert not (pytester.path / "claims").exists()
 
-    invalid = pytester.runpytest("--claims-preview=xml", "tests/claims/test_preview_cli.py")
-    assert invalid.ret == pytest.ExitCode.USAGE_ERROR
-    assert "Invalid --claims-preview format" in invalid.stderr.str()
+    both = pytester.runpytest("--claims-preview", "--claims-preview-json", "tests/claims/test_preview_cli.py")
+    assert both.ret == pytest.ExitCode.USAGE_ERROR
+    assert "mutually exclusive" in both.stderr.str()
 
 
-def test_structured_parametrize_and_case_id_rendering(pytester: pytest.Pytester) -> None:
+def test_structured_parametrize_and_case_name_rendering(pytester: pytest.Pytester) -> None:
     write_file(
         pytester.path,
         "tests/claims/test_struct_params.py",
@@ -745,15 +754,15 @@ class OpaqueCase:
     ids=["admin", "guest"],
 )
 def test_dict_and_path_params(payload: dict[str, str], cfg: Path) -> None:
-    """Preserves dicts, paths, and case_id in JSON reports."""
+    """Preserves dicts, paths, and case name in JSON reports."""
     record(role=payload["role"], cfg=cfg)
     assert payload["role"] in {"admin", "guest"}
 
 
 @claim(id="STRUCT-OPAQUE")
 @pytest.mark.parametrize("obj", [OpaqueCase("first"), OpaqueCase("second")], ids=["first", "second"])
-def test_opaque_params_use_case_id(obj: OpaqueCase) -> None:
-    """Shows explicit case_id column when opaque params are omitted."""
+def test_opaque_params_use_case_name(obj: OpaqueCase) -> None:
+    """Shows explicit case name column when opaque params are omitted."""
     record(label=obj.label)
     assert obj.label in {"first", "second"}
 ''',
@@ -846,9 +855,10 @@ def test_two() -> None:
     assert res.ret == pytest.ExitCode.OK, res.stdout.str() + res.stderr.str()
     assert "(two.md#two-1-second-planned-claim)" in res.stdout.str()
 
-    res_upper = pytester.runpytest("tests/claims", "--claims-preview", "JSON")
-    assert res_upper.ret == pytest.ExitCode.OK, res_upper.stdout.str() + res_upper.stderr.str()
-    assert "--- preview: json/index.json ---" in res_upper.stdout.str()
+    res_json = pytester.runpytest("tests/claims", "--claims-preview-json")
+    assert res_json.ret == pytest.ExitCode.OK, res_json.stdout.str() + res_json.stderr.str()
+    assert "--- preview: json/index.json ---" in res_json.stdout.str()
+    assert '"anchor"' not in res_json.stdout.str()
 
 
 def test_case_column_shown_on_display_string_collision(pytester: pytest.Pytester) -> None:

@@ -16,7 +16,7 @@ Generated reports under `claims/` are committed living specifications verified v
 
 ### Fail-closed safety
 
-- **Strict placement and CLI guards**: Reject `@claim` outside `--claims-root`, reject `claims_forbid_fixtures` (such as `monkeypatch`) under `claims_root` even on plain `pytest` via public pytest APIs (`item.fixturenames` and `pytest_fixture_setup`, excluding already-cached session/module dynamic `getfixturevalue` lookups), and reject modifier flags without `--claims`, `--claims-check`, or `--claims-preview`.
+- **Strict placement and CLI guards**: Reject `@claim` outside `--claims-root`, reject undecorated tests under `claims_root`, enforce `claims_forbid_fixtures` even on plain `pytest`, and reject modifier flags without a claims mode flag.
 - **Worker-side redaction**: Scrub secrets, local paths, and hostile Unicode eagerly on workers before `TestReport.user_properties`.
 - **Safe Markdown, plain JSON**: Keep JSON plain while neutralizing active Markdown and HTML at render time, preserving balanced inline code spans in headings, steps, and notes.
 - **Confined, validated storage**: Confine `--claims-dir` and `--claims-root` inside the repository root and validate `claims/json/index.json` `modules` without following symlinks before pruning or checking.
@@ -28,6 +28,10 @@ Generated reports under `claims/` are committed living specifications verified v
 - **Stable public formats**: Preserve status-free stable Markdown anchors, `claims_markdown` toggle with always-emitted `json/index.json`, and opt-in `claims_source_lines`.
 - **Parallel and order parity**: Keep pytest 9 `subtests` and `pytest-xdist` controller aggregation deterministic, emitting `dprint`-clean, byte-identical output under `pytest-randomly`.
 
+## Gotchas
+
+- **Cached dynamic fixtures**: `claims_forbid_fixtures` uses public pytest hooks only, so it blocks static, transitive, autouse, and uncached dynamic setup rather than already-cached session or module dynamic fixture lookups.
+
 ## Commands
 
 - **Install**: `mise run install`
@@ -35,15 +39,17 @@ Generated reports under `claims/` are committed living specifications verified v
 - **Focused test**: `TZ=UTC uv run --locked pytest -q tests/<file>.py`
 - **Preview claims to stdout**: `TZ=UTC uv run --locked pytest tests/claims/<file>.py --claims-preview`
 - **Regenerate claims**: `mise run claims`
+- **Coverage gate**: `mise run coverage`
 - **Format**: `mise run format`
-- **Full gate**: `mise run all` (runs checks, tests with claims check, and build. CI sets `UV_NO_EDITABLE=1` to test the installed wheel).
+- **Full gate**: `mise run all` (runs checks, tests with claims check, coverage, and build while CI sets `UV_NO_EDITABLE=1` to test the wheel)
 - **List tasks**: `mise tasks`
 - **Release**: Follow [release](.agents/skills/release/SKILL.md).
 
 ## Layout
 
-- **`src/pytest_claims/`**: Public API, models, wire codecs, collector, markers, opt-in fixture guard, worker redaction/sanitizer, Markdown/JSON renderers, target guards, confined `fs` helpers, atomic storage, pytest plugin, and packaged JSON Schema v2.
+- **`src/pytest_claims/`**: Plugin entry point, public API and guards, worker redaction and sanitization, Markdown and JSON renderers, confined storage, and packaged JSON Schema v2.
 - **`tests/` & `tests/claims/`**: Offline unit and `pytester` suites, fixture projects in `tests/fixtures/`, and dogfooded `@claim` specs rendered into `claims/`.
+- **`skills/pytest-claims/SKILL.md`**: Bundled agent skill published for external users.
 - **`.agents/skills/`**: Repo release workflow (`release`).
-- **Docs**: [README.md](README.md), [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), and [docs/assets/overview.svg](docs/assets/overview.svg).
+- **Docs & config**: [README.md](README.md), [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), [docs/assets/overview.svg](docs/assets/overview.svg), `.vale.ini`, and `mise.toml`.
 - **Defaults**: Community and security defaults inherit from `fmind/.github`.

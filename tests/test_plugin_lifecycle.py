@@ -87,7 +87,7 @@ def test_ok() -> None:
     for bad_flag in ("--claims-dir=out", "--claims-root=tests/claims"):
         res = pytester.runpytest("tests/claims", bad_flag)
         assert res.ret == pytest.ExitCode.USAGE_ERROR
-        assert "requires --claims, --claims-check, or --claims-preview" in res.stderr.str()
+        assert "requires --claims, --claims-check, --claims-preview, or --claims-preview-json" in res.stderr.str()
     res_draft = pytester.runpytest("tests/claims", "--claims-draft")
     assert res_draft.ret == pytest.ExitCode.USAGE_ERROR
     assert "requires --claims or --claims-check" in res_draft.stderr.str()
@@ -106,6 +106,9 @@ def test_missing_decorator() -> None:
     assert True
 ''',
     )
+    res_plain_unmarked = pytester.runpytest("tests/claims")
+    assert res_plain_unmarked.ret == pytest.ExitCode.USAGE_ERROR
+    assert "must be decorated with @claim" in res_plain_unmarked.stderr.str()
     res_unmarked = pytester.runpytest("tests/claims", "--claims")
     assert res_unmarked.ret == pytest.ExitCode.USAGE_ERROR
     assert "must be decorated with @claim" in res_unmarked.stderr.str()

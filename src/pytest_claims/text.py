@@ -10,16 +10,15 @@ import unicodedata
 from pathlib import Path, PurePath
 
 from pytest_claims.fs import safe_home
-from pytest_claims.models import RESERVED_SLUGS, VALID_ID_RE, VALID_SLUG_RE
+from pytest_claims.models import MAX_RAW_CAPTURE_LEN, RESERVED_SLUGS, VALID_ID_RE, VALID_SLUG_RE
 
 TRUNCATION_MARKER = "... [truncated]"
 
 MAX_STRING_LEN = 400
-MAX_RAW_CAPTURE_LEN = 4096
 MAX_SUMMARY_LEN = 4000
 
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")
+CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->|<!--.*", re.DOTALL)
 _PYTEST_TEMP_SUFFIX_RE = re.compile(
     r"<tmp>(?:/|\\|\\\\)pytest-of-[^/\\\s\"'<>]+(?:(?:/|\\|\\\\)pytest-(?:current|\d+))?(?:(?:/|\\|\\\\)popen-gw\d+)?"
@@ -36,7 +35,6 @@ __all__ = [
     "derive_claim_id",
     "derive_module_slug",
     "has_unsafe_unicode",
-    "safe_home",
     "sanitize_docstring",
     "sanitize_heading_text",
     "split_pep257_docstring",
@@ -295,7 +293,7 @@ def _strip_test_affixes(name: str) -> str:
 
 def _normalize_class_segment(class_name: str) -> str:
     raw = class_name[4:] if class_name.startswith("Test") and len(class_name) > 4 else class_name
-    expanded = CAMEL_BOUNDARY_RE.sub(lambda m: f"{m.group(1) or m.group(3)}-{m.group(2) or m.group(4)}", raw)
+    expanded = CAMEL_BOUNDARY_RE.sub("-", raw)
     return re.sub(r"[^A-Za-z0-9]+", "-", expanded.upper()).strip("-")
 
 

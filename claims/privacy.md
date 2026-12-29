@@ -8,14 +8,12 @@ Eager secret redaction, path scrubbing, and hostile Unicode sanitization.
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                                                                                         | Source                                                            |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| [implemented] | [PRIV-REDACT: Secrets, local filesystem paths, HTML comments, and invisible Unicode never leak into reports or `user_properties`](#priv-redact-secrets-local-filesystem-paths-html-comments-and-invisible-unicode-never-leak-into-reports-or-user_properties) | [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) |
-| [implemented] | [PRIV-TRANSIENT: Runtime secrets scrub multiline assertion errors, sibling params, top-level keys, and values past record caps](#priv-transient-runtime-secrets-scrub-multiline-assertion-errors-sibling-params-top-level-keys-and-values-past-record-caps)   | [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) |
+| Status        | ID                                                                                                                                           | Title                                                                                                              | Source                                                            |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| [implemented] | [PRIV-REDACT](#priv-redact-secrets-local-filesystem-paths-html-comments-and-invisible-unicode-never-leak-into-reports-or-user_properties)    | Secrets, local filesystem paths, HTML comments, and invisible Unicode never leak into reports or `user_properties` | [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) |
+| [implemented] | [PRIV-TRANSIENT](#priv-transient-runtime-secrets-scrub-multiline-assertion-errors-sibling-params-top-level-keys-and-values-past-record-caps) | Runtime secrets scrub multiline assertion errors, sibling params, top-level keys, and values past record caps      | [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) |
 
 ## PRIV-REDACT: Secrets, local filesystem paths, HTML comments, and invisible Unicode never leak into reports or `user_properties`
-
-Status: [implemented]
 
 Redaction runs eagerly on test workers while preserving readable placeholders and non-secret AI metrics.
 
@@ -30,14 +28,9 @@ Records:
 - Verified zero leaks and positive placeholders across Markdown, JSON, and JUnit
 - `scrubbed_patterns`: `8`
 
-Metadata:
-
-- Source: [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py)
-- Tags: `privacy` `security`
+Status: [implemented] | Source: [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) | Tags: `privacy` `security`
 
 ## PRIV-TRANSIENT: Runtime secrets scrub multiline assertion errors, sibling params, top-level keys, and values past record caps
-
-Status: [implemented]
 
 Steps:
 
@@ -48,7 +41,4 @@ Records:
 - `multiline_pem_scrubbed`: `true`
 - `past_cap_harvested`: `true`
 
-Metadata:
-
-- Source: [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py)
-- Tags: `privacy` `security`
+Status: [implemented] | Source: [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) | Tags: `privacy` `security`

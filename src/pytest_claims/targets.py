@@ -116,7 +116,7 @@ def collect_report_under_claims_root(report: pytest.CollectReport, rootpath: Pat
         try:
             path = Path(raw)
             resolved = (path if path.is_absolute() else rootpath / path).resolve()
-            if resolved == claims_root or resolved.is_relative_to(claims_root):
+            if resolved == claims_root or resolved.is_relative_to(claims_root) or claims_root.is_relative_to(resolved):
                 return True
         except OSError:
             pass

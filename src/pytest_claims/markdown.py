@@ -77,10 +77,25 @@ def split_inline_code_spans(line: str) -> list[tuple[bool, str]]:
     return segments
 
 
+def _escape_unmatched_open_brackets(text: str) -> str:
+    """Escape `[` chars without a matching `]` in the same chunk to block CommonMark §4.7 ref-def smuggling."""
+    open_stack: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch == "[":
+            open_stack.append(idx)
+        elif ch == "]" and open_stack:
+            open_stack.pop()
+    if not open_stack:
+        return text
+    unmatched = set(open_stack)
+    return "".join(r"\[" if idx in unmatched else ch for idx, ch in enumerate(text))
+
+
 def _escape_untrusted_prose_chunk(chunk: str) -> str:
-    """Escape HTML openers, unmatched backticks, images, and link/ref triggers while keeping plain `[...]` readable."""
+    """Escape HTML openers, unmatched backticks/brackets, images, and link/ref triggers while keeping `[...]` readable."""
     escaped = chunk.replace("\\", "\\\\").replace("`", "\\`")
     escaped = _HTML_OPEN_RE.sub("&lt;", escaped)
+    escaped = _escape_unmatched_open_brackets(escaped)
     return escaped.replace("![", "\\![").replace("](", "]\\(").replace("][", "]\\[").replace("]:", "]\\:")
 
 

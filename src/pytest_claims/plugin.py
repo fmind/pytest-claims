@@ -8,7 +8,14 @@ from typing import Any, Literal, cast
 
 import pytest
 
-from pytest_claims.markers import PARSED_MARK_KEY, TODO_ITEM_KEY, extract_first_error_line, parse_claim_mark
+from pytest_claims.fs import confine_subdir
+from pytest_claims.markers import (
+    PARSED_MARK_KEY,
+    TODO_ITEM_KEY,
+    ClaimsRootMatcher,
+    extract_first_error_line,
+    parse_claim_mark,
+)
 from pytest_claims.models import CLAIM_MARKER, DeclaredStatus
 
 type PreviewFormat = Literal["markdown", "json"]
@@ -34,49 +41,23 @@ def _clear_todo_subtest_xpass(item: pytest.Item, call: pytest.CallInfo[Any], rep
         report.longrepr = None
 
 
-def _split_ini_tokens(raw: object, *, option_name: str, expected: str) -> list[str]:
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        return [part.strip() for part in raw.replace(",", "\n").splitlines() if part.strip()]
-    if isinstance(raw, Sequence):
-        return [part.strip() for entry in raw for part in str(entry).replace(",", "\n").splitlines() if part.strip()]
-    raise pytest.UsageError(f"Invalid {option_name} configuration: {raw!r}; expected {expected}")
-
-
 def _parse_forbidden_fixtures(raw: object) -> frozenset[str]:
-    return frozenset(_split_ini_tokens(raw, option_name="claims_forbid_fixtures", expected="list of fixture names"))
+    if raw is None:
+        return frozenset()
+    if isinstance(raw, str):
+        return frozenset(part.strip() for part in raw.replace(",", "\n").splitlines() if part.strip())
+    if isinstance(raw, Sequence):
+        return frozenset(
+            part.strip() for entry in raw for part in str(entry).replace(",", "\n").splitlines() if part.strip()
+        )
+    raise pytest.UsageError(f"Invalid claims_forbid_fixtures configuration: {raw!r}; expected list of fixture names")
 
 
 class _AlwaysOnLifecyclePlugin:
     """Lightweight always-on plugin validating `@claim` placement and `todo`/`subtests` semantics."""
 
-    def __init__(self, config: pytest.Config, *, claims_root: Path | None = None) -> None:
-        self.config = config
-        self.raw_rootpath = Path(config.rootpath)
-        self._resolved_claims_root: Path | None = claims_root
-        self._under_claims_root_cache: dict[Path, bool] = {}
-
-    def _get_claims_root(self) -> tuple[str, Path]:
-        raw_root_opt = self.config.getoption("--claims-root")
-        raw_root = str(self.config.getini("claims_root")) if raw_root_opt is None else str(raw_root_opt)
-        if self._resolved_claims_root is None:
-            from pytest_claims.fs import confine_subdir  # noqa: PLC0415 # keep plain pytest startup lightweight
-
-            try:
-                self._resolved_claims_root = confine_subdir(self.raw_rootpath, raw_root, option_name="--claims-root")
-            except ValueError as exc:
-                raise pytest.UsageError(str(exc)) from exc
-        return raw_root, self._resolved_claims_root
-
-    def _is_under_claims_root(self, path: Path) -> bool:
-        cached = self._under_claims_root_cache.get(path)
-        if cached is not None:
-            return cached
-        _, claims_root = self._get_claims_root()
-        result = path.resolve().is_relative_to(claims_root)
-        self._under_claims_root_cache[path] = result
-        return result
+    def __init__(self, root_matcher: ClaimsRootMatcher) -> None:
+        self._root_matcher = root_matcher
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_collection_modifyitems(
@@ -85,15 +66,20 @@ class _AlwaysOnLifecyclePlugin:
         config: pytest.Config,
         items: list[pytest.Item],
     ) -> None:
-        """Enforce placement guards and apply `todo`/`skipped` markers."""
+        """Enforce placement guards, undecorated-claim checks, and `todo`/`skipped` markers."""
         del session, config
         for item in items:
             parsed = parse_claim_mark(item)
             item.stash[PARSED_MARK_KEY] = parsed
             if not parsed.has_mark:
+                if self._root_matcher.contains(item.path):
+                    _, claims_root = self._root_matcher.get_claims_root()
+                    raise pytest.UsageError(
+                        f"Claim test {item.nodeid} under {claims_root} must be decorated with @claim"
+                    )
                 continue
-            raw_root, _ = self._get_claims_root()
-            if not self._is_under_claims_root(item.path):
+            raw_root, _ = self._root_matcher.get_claims_root()
+            if not self._root_matcher.contains(item.path):
                 raise pytest.UsageError(
                     f"@claim test {item.nodeid} is outside claims root ({raw_root}); "
                     f"move it under {raw_root} or configure claims_root"
@@ -141,23 +127,6 @@ class _AlwaysOnLifecyclePlugin:
             item.stash[_TODO_SUBTEST_FAIL_KEY] = extract_first_error_line(report, call) or "subtest failed"
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_load_initial_conftests(
-    early_config: pytest.Config,
-    parser: pytest.Parser,
-    args: list[str],
-) -> None:
-    """Rewrite bare `--claims-preview` to `--claims-preview=markdown` unless followed by a format."""
-    del early_config, parser
-    for idx, arg in enumerate(args):
-        if arg == "--":
-            break
-        if arg == "--claims-preview":
-            next_arg = args[idx + 1] if idx + 1 < len(args) else None
-            if next_arg is None or next_arg.lower() not in ("markdown", "json"):
-                args[idx] = "--claims-preview=markdown"
-
-
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Register CLI flags and typed ini options for `pytest-claims`."""
     group = parser.getgroup("claims")
@@ -175,23 +144,27 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     group.addoption(
         "--claims-preview",
-        nargs="?",
-        const="markdown",
-        default=None,
-        metavar="FORMAT",
-        help="Print rendered claim previews (markdown or json) to stdout without writing to disk.",
+        action="store_true",
+        default=False,
+        help="Print rendered Markdown claim previews to stdout without writing to disk.",
+    )
+    group.addoption(
+        "--claims-preview-json",
+        action="store_true",
+        default=False,
+        help="Print rendered JSON claim previews to stdout without writing to disk.",
     )
     group.addoption(
         "--claims-dir",
         action="store",
         default=None,
-        help="Output subdirectory inside repo root for claim reports (requires --claims, --claims-check, or --claims-preview).",
+        help="Output subdirectory inside repo root for claim reports (requires a claims mode flag).",
     )
     group.addoption(
         "--claims-root",
         action="store",
         default=None,
-        help="Subdirectory inside repo root containing claim tests (requires --claims, --claims-check, or --claims-preview).",
+        help="Subdirectory inside repo root containing claim tests (requires a claims mode flag).",
     )
     group.addoption(
         "--claims-draft",
@@ -225,41 +198,35 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-def _parse_preview_format(raw: object) -> PreviewFormat | None:
-    if raw is None:
-        return None
-    normalized = str(raw).strip().lower()
-    if normalized == "markdown":
-        return "markdown"
-    if normalized == "json":
-        return "json"
-    raise pytest.UsageError(f"Invalid --claims-preview format {raw!r}; expected 'markdown' or 'json'")
-
-
 def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, PreviewFormat | None, bool]:
     raw_claims = bool(config.getoption("--claims"))
     check_only = bool(config.getoption("--claims-check"))
-    preview_format = _parse_preview_format(config.getoption("--claims-preview"))
+    preview_md = bool(config.getoption("--claims-preview"))
+    preview_json = bool(config.getoption("--claims-preview-json"))
     draft = bool(config.getoption("--claims-draft"))
     active_modes = [
         flag
         for flag, active in (
             ("--claims", raw_claims),
             ("--claims-check", check_only),
-            ("--claims-preview", preview_format is not None),
+            ("--claims-preview", preview_md),
+            ("--claims-preview-json", preview_json),
         )
         if active
     ]
     if len(active_modes) > 1:
         raise pytest.UsageError(f"{' and '.join(active_modes)} are mutually exclusive")
+    preview_format: PreviewFormat | None = "markdown" if preview_md else ("json" if preview_json else None)
     if not active_modes:
-        for flag, opt in (("--claims-dir", "--claims-dir"), ("--claims-root", "--claims-root")):
-            if config.getoption(opt) is not None:
-                raise pytest.UsageError(f"{flag} requires --claims, --claims-check, or --claims-preview")
+        for flag in ("--claims-dir", "--claims-root"):
+            if config.getoption(flag) is not None:
+                raise pytest.UsageError(
+                    f"{flag} requires --claims, --claims-check, --claims-preview, or --claims-preview-json"
+                )
         if draft:
             raise pytest.UsageError("--claims-draft requires --claims or --claims-check")
     elif preview_format is not None and draft:
-        raise pytest.UsageError("--claims-draft cannot be combined with --claims-preview")
+        raise pytest.UsageError(f"--claims-draft cannot be combined with {active_modes[0]}")
     return bool(active_modes), check_only, preview_format, draft
 
 
@@ -279,8 +246,6 @@ def pytest_configure(config: pytest.Config) -> None:
     markdown = bool(config.getini("claims_markdown"))
 
     if enabled:
-        from pytest_claims.fs import confine_subdir  # noqa: PLC0415 # avoid loading fs on plain pytest runs
-
         raw_rootpath = Path(config.rootpath)
         raw_root = str(config.getini("claims_root")) if raw_root_opt is None else str(raw_root_opt)
         raw_dir = str(config.getini("claims_dir")) if raw_dir_opt is None else str(raw_dir_opt)
@@ -290,8 +255,10 @@ def pytest_configure(config: pytest.Config) -> None:
         except ValueError as exc:
             raise pytest.UsageError(str(exc)) from exc
 
+    root_matcher = ClaimsRootMatcher(config, claims_root=claims_root)
+
     if not config.pluginmanager.has_plugin("pytest-claims-lifecycle"):
-        lifecycle = _AlwaysOnLifecyclePlugin(config, claims_root=claims_root)
+        lifecycle = _AlwaysOnLifecyclePlugin(root_matcher)
         config.pluginmanager.register(lifecycle, name="pytest-claims-lifecycle")
 
     if forbid_fixtures and not config.pluginmanager.has_plugin("pytest-claims-fixture-guard"):
@@ -299,7 +266,7 @@ def pytest_configure(config: pytest.Config) -> None:
             FixtureGuardPlugin,
         )
 
-        guard = FixtureGuardPlugin(config, forbid_fixtures=forbid_fixtures, claims_root=claims_root)
+        guard = FixtureGuardPlugin(config, forbid_fixtures=forbid_fixtures, root_matcher=root_matcher)
         config.pluginmanager.register(guard, name="pytest-claims-fixture-guard")
 
     if (
@@ -324,6 +291,7 @@ def pytest_configure(config: pytest.Config) -> None:
                     claims_dir=claims_dir,
                     markdown=markdown,
                 ),
+                root_matcher=root_matcher,
             ),
             name="pytest-claims-reporter",
         )

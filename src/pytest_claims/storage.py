@@ -36,9 +36,7 @@ __all__ = [
     "JSON_SUBDIR",
     "MAX_DIFF_LINES",
     "MAX_INDEX_JSON_BYTES",
-    "SchemaVersionMismatchError",
     "check_claims_dir",
-    "confine_subdir",
     "format_check_diff",
     "has_context_file",
     "read_owned_files",
@@ -78,10 +76,6 @@ def has_context_file(claims_dir: Path, *, rootpath: Path | None = None) -> bool:
         return False
     with handle:
         return handle.is_regular_file(CONTEXT_MD_REL)
-
-
-class SchemaVersionMismatchError(RuntimeError):
-    """Raised when an existing `claims/json/index.json` carries a valid but unsupported `schema_version`."""
 
 
 def _validate_generated_filename(name: object, claims_dir: Path, seen_folded: set[str]) -> str:
@@ -152,7 +146,7 @@ def _read_owned_files_pinned(claims_h: DirHandle, json_h: DirHandle | None) -> s
     if type(version) is not int:
         raise RuntimeError(f"Unsupported or missing schema_version in {index_path}; refusing to overwrite or prune")
     if version != SCHEMA_VERSION:
-        raise SchemaVersionMismatchError(
+        raise RuntimeError(
             f"Unsupported schema_version {version} in {index_path}; expected {SCHEMA_VERSION}. "
             f"Remove generated files in {claims_h.path} and regenerate with --claims."
         )

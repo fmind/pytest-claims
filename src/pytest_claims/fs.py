@@ -10,11 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
+# CPython registers `os.rename` (not `os.replace`) in `os.supports_dir_fd` for `renameat(2)`.
 SUPPORTS_DIR_FD: bool = (
     os.name != "nt"
     and hasattr(os, "O_DIRECTORY")
     and hasattr(os, "O_NOFOLLOW")
-    and all(fn in os.supports_dir_fd for fn in (os.open, os.stat, os.unlink, os.mkdir, os.rmdir, os.rename))
+    and all(fn in os.supports_dir_fd for fn in (os.open, os.stat, os.unlink, os.mkdir, os.rename))
 )
 
 
@@ -200,23 +201,6 @@ class DirHandle:
             os.unlink(name, dir_fd=self.fd)
             return
         (self.path / name).unlink()
-
-    def rmdir_if_empty(self, name: str) -> None:
-        """Remove direct child directory `name` if it is empty and not a symlink or junction."""
-        if not is_safe_leaf(name):
-            raise ValueError(f"Unsafe subdirectory component: {name!r}")
-        target = self.path / name
-        try:
-            st = self.lstat(name)
-        except FileNotFoundError:
-            return
-        if _is_link_or_junction(target, st) or not stat.S_ISDIR(st.st_mode):
-            return
-        with contextlib.suppress(OSError):
-            if self.fd is not None:
-                os.rmdir(name, dir_fd=self.fd)
-            else:
-                target.rmdir()
 
     def fsync(self) -> None:
         """Fsync the directory descriptor when supported on POSIX."""

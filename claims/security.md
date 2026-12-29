@@ -8,15 +8,13 @@ Repository confinement, tampered index rejection, Markdown safety, and partial-r
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                                                                                            | Source                                                              |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [implemented] | [SEC-CONFINE: Output directories stay inside the repository, refuse symlinks and unowned overwrites, and reject tampered indexes](#sec-confine-output-directories-stay-inside-the-repository-refuse-symlinks-and-unowned-overwrites-and-reject-tampered-indexes) | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
-| [implemented] | [SEC-MARKDOWN: Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON and `dict[str, int]` stay clean](#sec-markdown-hostile-html-images-and-non-https-links-are-neutralized-in-markdown-while-json-and-dictstr-int-stay-clean)        | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
-| [implemented] | [SEC-PARTIAL: Filtered runs skip disk writes under `--claims` and fail closed under `--claims-check`](#sec-partial-filtered-runs-skip-disk-writes-under---claims-and-fail-closed-under---claims-check)                                                           | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
+| Status        | ID                                                                                                                                           | Title                                                                                                              | Source                                                              |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| [implemented] | [SEC-CONFINE](#sec-confine-output-directories-stay-inside-the-repository-refuse-symlinks-and-unowned-overwrites-and-reject-tampered-indexes) | Output directories stay inside the repository, refuse symlinks and unowned overwrites, and reject tampered indexes | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
+| [implemented] | [SEC-MARKDOWN](#sec-markdown-hostile-html-images-and-non-https-links-are-neutralized-in-markdown-while-json-and-dictstr-int-stay-clean)      | Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON and `dict[str, int]` stay clean   | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
+| [implemented] | [SEC-PARTIAL](#sec-partial-filtered-runs-skip-disk-writes-under---claims-and-fail-closed-under---claims-check)                               | Filtered runs skip disk writes under `--claims` and fail closed under `--claims-check`                             | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
 
 ## SEC-CONFINE: Output directories stay inside the repository, refuse symlinks and unowned overwrites, and reject tampered indexes
-
-Status: [implemented]
 
 Steps:
 
@@ -30,14 +28,9 @@ Records:
 - `symlink_rejected`: `true`
 - `tampered_index`: `rejected`
 
-Metadata:
-
-- Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py)
-- Tags: `security` `storage`
+Status: [implemented] | Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py) | Tags: `security` `storage`
 
 ## SEC-MARKDOWN: Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON and `dict[str, int]` stay clean
-
-Status: [implemented]
 
 Steps:
 
@@ -48,14 +41,9 @@ Records:
 - `html_escaped`: `true`
 - `json_plain`: `true`
 
-Metadata:
-
-- Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py)
-- Tags: `markdown` `security`
+Status: [implemented] | Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py) | Tags: `markdown` `security`
 
 ## SEC-PARTIAL: Filtered runs skip disk writes under `--claims` and fail closed under `--claims-check`
-
-Status: [implemented]
 
 Steps:
 
@@ -67,7 +55,4 @@ Records:
 - `partial_write`: `skipped`
 - `partial_check`: `failed`
 
-Metadata:
-
-- Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py)
-- Tags: `cli` `security`
+Status: [implemented] | Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py) | Tags: `cli` `security`

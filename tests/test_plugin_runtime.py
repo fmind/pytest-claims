@@ -576,8 +576,12 @@ def test_bad_tags() -> None:
     )
     output = bad_proc.stdout + bad_proc.stderr
     assert bad_proc.returncode != 0, f"{checker} failed to reject invalid consumer calls"
-    assert "13" in output, f"{checker} missed invalid record(obj=CustomObj()) on line 13:\n{output}"
-    assert "16" in output, f"{checker} missed invalid tags='cli' on line 16:\n{output}"
+    assert re.search(r"test_bad_combined\.py:13\b", output), (
+        f"{checker} missed invalid record(obj=CustomObj()) on line 13:\n{output}"
+    )
+    assert re.search(r"test_bad_combined\.py:16\b", output), (
+        f"{checker} missed invalid tags='cli' on line 16:\n{output}"
+    )
 
 
 def test_hypothesis_secret_redaction_and_bounded_collector(pytester: pytest.Pytester, tmp_path: Path) -> None:
@@ -635,16 +639,31 @@ def test_hypothesis_masks_secret_in_error(x: str) -> None:
     assert collector.freeze_steps() == ()
     assert collector.freeze_records() == ()
 
-    # Normal claims (secrets_only=False) never evict deferred-scrubbed secrets even past MAX_SECRETS_PER_CASE.
+    # Normal claims (secrets_only=False) cap dynamic secret growth without evicting earlier secrets.
     normal_collector = CallCollector(PathScrubber(rootpath=tmp_path), secrets_only=False)
     first_val = "deferred-first-value-9999"
     normal_collector.add_record_kw("note", f"saw {first_val}")
     normal_collector.add_record_kw("api_key", first_val)
     for idx in range(MAX_SECRETS_PER_CASE + 50):
         normal_collector.add_record_kw("api_key", f"later-dyn-{idx:05d}")
+    assert len(normal_collector.secret_values) == MAX_SECRETS_PER_CASE
+    assert first_val in normal_collector.secret_values
     frozen_map = {entry.key: entry.value for entry in normal_collector.freeze_records() if entry.key is not None}
     assert first_val not in str(frozen_map)
     assert frozen_map["note"] == "saw ***"
+
+    # Fixed-cap normal collector retains full/longest secrets first when a single batch exceeds MAX_SECRETS_PER_CASE.
+    batch_collector = CallCollector(PathScrubber(rootpath=tmp_path), secrets_only=False)
+    lines = [f"k{i:03d}='v{i}'\"\u00e9" for i in range(180)]
+    full_blob = "\n".join(lines)
+    long_token = "tok_longest_secret_in_batch_" + "X" * 80
+    batch_collector.add_record_kw("note", f"leaked {long_token}")
+    batch_collector.add_record_kw("credentials", {"blob": full_blob, "jwt": long_token})
+    assert len(batch_collector.secret_values) == MAX_SECRETS_PER_CASE
+    assert full_blob in batch_collector.secret_values
+    assert long_token in batch_collector.secret_values
+    batch_map = {entry.key: entry.value for entry in batch_collector.freeze_records() if entry.key is not None}
+    assert batch_map["note"] == "leaked ***"
 
 
 def test_plain_pytest_validates_record_types_eagerly(pytester: pytest.Pytester) -> None:

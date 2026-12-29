@@ -8,17 +8,15 @@ Deterministic Markdown and JSON claim generation across layouts, seeds, and work
 
 ## Overview
 
-| Status        | Section                     | Claim                                                                                                                                                                                                                                                    | Source                                                                |
-| ------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| [implemented] |                             | [RPT-CONFIG: Custom `claims_root`, `claims_dir`, and opt-in `claims_source_lines` configure layouts in `pyproject.toml`](#rpt-config-custom-claims_root-claims_dir-and-opt-in-claims_source_lines-configure-layouts-in-pyprojecttoml)                    | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
-| [implemented] |                             | [RPT-PAIRED: Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain unit tests](#rpt-paired-generating-claims-produces-markdown-in-claims-and-json-in-claimsjson-while-excluding-plain-unit-tests)            | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
-| [implemented] |                             | [RPT-PREVIEW: `pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows](#rpt-preview-pytest--m-claims---claims-previewjson-and-claims_markdown-streamline-local-and-ci-workflows)                          | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
-| [implemented] |                             | [RPT-PRUNE: Regenerating reports prunes removed modules while leaving hand-written files untouched](#rpt-prune-regenerating-reports-prunes-removed-modules-while-leaving-hand-written-files-untouched)                                                   | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
-| [implemented] | Determinism & Parallel Runs | [RPT-DETERM: Generated Markdown and JSON files are byte-identical across random seeds and sequential vs parallel xdist runs](#rpt-determ-generated-markdown-and-json-files-are-byte-identical-across-random-seeds-and-sequential-vs-parallel-xdist-runs) | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
+| Status        | Section                     | ID                                                                                                                                        | Title                                                                                                                    | Source                                                                |
+| ------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| [implemented] |                             | [RPT-CONFIG](#rpt-config-custom-claims_root-claims_dir-and-opt-in-claims_source_lines-configure-layouts-in-pyprojecttoml)                 | Custom `claims_root`, `claims_dir`, and opt-in `claims_source_lines` configure layouts in `pyproject.toml`               | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
+| [implemented] |                             | [RPT-PAIRED](#rpt-paired-generating-claims-produces-markdown-in-claims-and-json-in-claimsjson-while-excluding-plain-unit-tests)           | Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain unit tests             | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
+| [implemented] |                             | [RPT-PREVIEW](#rpt-preview-pytest--m-claims---claims-preview---claims-preview-json-and-claims_markdown-streamline-local-and-ci-workflows) | `pytest -m claims`, `--claims-preview`, `--claims-preview-json`, and `claims_markdown` streamline local and CI workflows | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
+| [implemented] |                             | [RPT-PRUNE](#rpt-prune-regenerating-reports-prunes-removed-modules-while-leaving-hand-written-files-untouched)                            | Regenerating reports prunes removed modules while leaving hand-written files untouched                                   | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
+| [implemented] | Determinism & Parallel Runs | [RPT-DETERM](#rpt-determ-generated-markdown-and-json-files-are-byte-identical-across-random-seeds-and-sequential-vs-parallel-xdist-runs)  | Generated Markdown and JSON files are byte-identical across random seeds and sequential vs parallel xdist runs           | [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) |
 
 ## RPT-CONFIG: Custom `claims_root`, `claims_dir`, and opt-in `claims_source_lines` configure layouts in `pyproject.toml`
-
-Status: [implemented]
 
 Ini options never activate report writing on plain `pytest` runs.
 
@@ -33,14 +31,9 @@ Records:
 - `claims_dir`: `docs/claims`
 - `source_lines`: `true`
 
-Metadata:
-
-- Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py)
-- Tags: `config` `reporting`
+Status: [implemented] | Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) | Tags: `config` `reporting`
 
 ## RPT-PAIRED: Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain unit tests
-
-Status: [implemented]
 
 Each module under `tests/claims/` emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, and `--claims-check` detects drift without mutating disk.
 
@@ -54,14 +47,9 @@ Records:
 - Verified paired Markdown, JSON, and read-only drift detection
 - `schema_version`: `2`
 
-Metadata:
+Status: [implemented] | Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) | Tags: `cli` `reporting`
 
-- Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py)
-- Tags: `cli` `reporting`
-
-## RPT-PREVIEW: `pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows
-
-Status: [implemented]
+## RPT-PREVIEW: `pytest -m claims`, `--claims-preview`, `--claims-preview-json`, and `claims_markdown` streamline local and CI workflows
 
 Steps:
 
@@ -75,14 +63,9 @@ Records:
 - `preview_formats`: `["markdown", "json"]`
 - `markdown`: `false`
 
-Metadata:
-
-- Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py)
-- Tags: `cli` `reporting`
+Status: [implemented] | Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) | Tags: `cli` `reporting`
 
 ## RPT-PRUNE: Regenerating reports prunes removed modules while leaving hand-written files untouched
-
-Status: [implemented]
 
 Steps:
 
@@ -94,18 +77,13 @@ Records:
 - `pruned`: `drop`
 - `preserved`: `NOTES.md`
 
-Metadata:
-
-- Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py)
-- Tags: `reporting` `storage`
+Status: [implemented] | Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) | Tags: `reporting` `storage`
 
 ## Determinism & Parallel Runs
 
 Verify byte-identical output across execution orders and xdist workers.
 
 ### RPT-DETERM: Generated Markdown and JSON files are byte-identical across random seeds and sequential vs parallel xdist runs
-
-Status: [implemented]
 
 Steps:
 
@@ -117,7 +95,4 @@ Records:
 - `seeds_compared`: `3`
 - `workers_compared`: `[0, 2]`
 
-Metadata:
-
-- Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py)
-- Tags: `determinism` `reporting`
+Status: [implemented] | Source: [`tests/claims/test_reporting.py`](../tests/claims/test_reporting.py) | Tags: `determinism` `reporting`

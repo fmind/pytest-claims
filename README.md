@@ -33,7 +33,7 @@ mindmap
     Outputs
       claims Markdown
       claims JSON
-      Draft 2020-12 schema v2
+      Draft 2020-12 schema v3
     Safety
       Auto redaction
       Path confinement
@@ -61,6 +61,12 @@ See [claims/README.md](https://github.com/fmind/pytest-claims/blob/main/claims/R
 ```bash
 uv add --group dev pytest-claims
 # or: pip install pytest-claims
+```
+
+Coding agents can also install the bundled [skills/pytest-claims/SKILL.md](https://github.com/fmind/pytest-claims/blob/main/skills/pytest-claims/SKILL.md) skill:
+
+```bash
+npx skills add fmind/pytest-claims
 ```
 
 ## Usage
@@ -99,9 +105,10 @@ def test_rbac_admin_permissions() -> None:
 Generate reports, check zero drift in CI, or preview one claim without writing:
 
 ```bash
-pytest tests/claims --claims                # Write and prune reports under claims/
-pytest --claims-check                       # Fail CI if committed claims/ drift
-pytest -k test_rbac_admin --claims-preview  # Preview one claim to stdout
+pytest tests/claims --claims                     # Write and prune reports under claims/
+pytest --claims-check                            # Fail CI if committed claims/ drift
+pytest -k test_rbac_admin --claims-preview       # Preview Markdown to stdout
+pytest -k test_rbac_admin --claims-preview-json  # Preview JSON to stdout
 ```
 
 ### Flow
@@ -116,10 +123,10 @@ pytest -k test_rbac_admin --claims-preview  # Preview one claim to stdout
 
 Every claim module and test class requires a PEP 257 docstring (first line becomes the heading, remaining paragraphs become the description).
 
-- **Implemented (default)**: Passing test where failures are recorded as broken.
-- **Todo**: Runs as strict expected failure until implemented, then fails loudly until you remove `status="todo"` (`--claims-draft` allows all-todo repos).
-- **Skipped**: Marks deferred behavior without running it (avoid combining with native pytest skip/xfail markers).
-- **Guardrails**: Keep claim tests inside `tests/claims/`, avoid reserved names (`test_context.py`, `test_index.py`, `test_readme.py`), and pass plain JSON-safe data to `record`.
+- **Implemented (default)**: Active spec where passing tests record as `implemented` and failures record as `broken`.
+- **Todo**: Runs as strict expected failure until implemented, then fails loudly until you remove `status="todo"` (`--claims-draft` allows suites with zero implemented claims).
+- **Skipped**: Marks deferred behavior without running it.
+- **Guardrails**: Decorate every test under `tests/claims/` with `@claim`, keep `@claim` tests inside `tests/claims/`, avoid reserved names (`test_context.py`, `test_index.py`, `test_readme.py`), avoid combining `todo` or `skipped` claims with native `skip`, `skipif`, or `xfail` markers, and pass plain JSON-safe data to `record`.
 
 Filter directly via the registered `claims` marker:
 
@@ -144,15 +151,15 @@ def test_example() -> None:
 schema = schema_path()
 ```
 
-| Helper        | Purpose                                                                                                            |
-| :------------ | :----------------------------------------------------------------------------------------------------------------- |
-| `claim`       | Marks a claim test and registers the `claims` marker (IDs, status, reason, tags)                                   |
-| `step`        | Records nested steps in `call` across sync/async tests (no-op outside report modes, Hypothesis, and fixture setup) |
-| `record`      | Attaches notes and deterministic key-value facts (`call`-only; validates JSON-safe types even on plain `pytest`)   |
-| `masked`      | Replaces a sensitive value with `***` and scrubs matching text in that test                                        |
-| `schema_path` | Returns the path to the packaged Draft 2020-12 JSON Schema                                                         |
+| Helper        | Purpose                                                                                                                                 |
+| :------------ | :-------------------------------------------------------------------------------------------------------------------------------------- |
+| `claim`       | Marks a claim test with optional title, ID, status, reason, and tags                                                                    |
+| `step`        | Records nested steps during test calls across sync and async tests (no-op outside report modes, or inside Hypothesis and fixture setup) |
+| `record`      | Attaches notes and deterministic key-value facts (`call`-only, validating JSON-safe types even on plain `pytest`)                       |
+| `masked`      | Replaces a sensitive value with `***` and scrubs matching text in that test                                                             |
+| `schema_path` | Returns the path to the packaged Draft 2020-12 JSON Schema                                                                              |
 
-Also exported with inline annotations: `MaskedValue`, `RecordValue`, and `SCHEMA_VERSION`.
+Also exported with inline annotations: `MaskedValue`, `RecordValue`, `SCHEMA_VERSION`, and `__version__`.
 
 ### Config
 
@@ -173,32 +180,38 @@ claims_forbid_fixtures = []
 | `claims_source_lines`    | `false`          | Include line numbers in links and JSON                                                         |
 | `claims_forbid_fixtures` | `[]`             | Blocks static, transitive, autouse, and uncached dynamic fixtures (not cached session lookups) |
 
-| Flag                        | Behavior                                                                       |
-| :-------------------------- | :----------------------------------------------------------------------------- |
-| `--claims`                  | Generate JSON and optional Markdown reports and prune stale owned files        |
-| `--claims-check`            | Verify committed reports match test results without writing                    |
-| `--claims-preview[=FORMAT]` | Print rendered `markdown` (default) or `json` preview to stdout without writes |
-| `--claims-dir=DIR`          | Override output directory inside the repo root                                 |
-| `--claims-root=DIR`         | Override claim test directory inside the repo root                             |
-| `--claims-draft`            | Allow full runs when every claim is still marked `todo`                        |
+| Flag                    | Behavior                                                                |
+| :---------------------- | :---------------------------------------------------------------------- |
+| `--claims`              | Generate JSON and optional Markdown reports and prune stale owned files |
+| `--claims-check`        | Verify committed reports match test results without writing             |
+| `--claims-preview`      | Print rendered Markdown preview to stdout without writing               |
+| `--claims-preview-json` | Print rendered JSON preview to stdout without writing                   |
+| `--claims-dir=DIR`      | Override output directory inside the repo root                          |
+| `--claims-root=DIR`     | Override claim test directory inside the repo root                      |
+| `--claims-draft`        | Allow full runs with zero implemented claims (empty or all-todo suites) |
 
 **Monorepos and Windows**: Pass `--rootdir=.` when invoking `-c subdir/pyproject.toml`, and add `* text=auto eol=lf` in `.gitattributes` on Windows.
 
-**v0.2 breaking changes**: Replaced `claims_formats` with `claims_markdown = true` so `json/index.json` always tracks ownership and protects unowned files, bumped JSON reports to Schema v2 (`markdown` bool, optional `case_id` on `case_record`, removed `open_items[].anchor`), simplified `claims_forbid_fixtures` to public pytest APIs (`item.fixturenames` and `pytest_fixture_setup`, which blocks static, transitive, autouse, and uncached dynamic setup rather than already-cached session/module `request.getfixturevalue(...)` lookups), and validated `record()` value types eagerly even without `--claims`.
-
 JSON reports (`claims/json/index.json` and `claims/json/<slug>.json`) validate against [JSON Schema v2](https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v2.json).
 
-Skip `pytest-claims` for screenshots, videos, timing histograms, trend dashboards, Python < 3.12, or pytest < 9.0.
+Skip `pytest-claims` for screenshots, videos, timing histograms, or trend dashboards.
+
+### Breaking changes
+
+- **v0.3 compact Markdown**: Split Overview `ID` and `Title` columns when explicit IDs exist and compacted claim metadata into one `Status | Source | Tags` footer line to match `go-claims`.
+- **v0.3 CLI and placement guards**: Replaced `--claims-preview[=FORMAT]` with boolean `--claims-preview` and `--claims-preview-json`, and enforced undecorated `test_*` rejection under `claims_root` even on plain `pytest`.
+- **v0.2 ownership and validation**: Replaced `claims_formats` with `claims_markdown = true`, simplified `claims_forbid_fixtures` to public pytest hooks, and validated `record()` value types eagerly without `--claims`.
 
 ## Development
 
-| Task                               | Purpose                                       |
-| :--------------------------------- | :-------------------------------------------- |
-| `mise install && mise run install` | Install toolchain, locked venv, and Git hooks |
-| `mise run format`                  | Format Python, JSON, Markdown, TOML, and YAML |
-| `mise run claims`                  | Regenerate dogfood `claims/`                  |
-| `mise run test`                    | Run offline tests and verify `claims/` drift  |
-| `mise run all`                     | Static checks, tests, claims check, and build |
+| Task                               | Purpose                                                 |
+| :--------------------------------- | :------------------------------------------------------ |
+| `mise install && mise run install` | Install toolchain, locked venv, and Git hooks           |
+| `mise run format`                  | Format Python, JSON, Markdown, TOML, and YAML           |
+| `mise run claims`                  | Regenerate dogfood `claims/`                            |
+| `mise run test`                    | Run offline tests and verify `claims/` drift            |
+| `mise run coverage`                | Run coverage suite against minimum line/branch floors   |
+| `mise run all`                     | Static checks, tests, claims check, coverage, and build |
 
 See [AGENTS.md](https://github.com/fmind/pytest-claims/blob/main/AGENTS.md) for invariants and release details.
 

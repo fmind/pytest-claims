@@ -5,16 +5,16 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, override
 
 SCHEMA_VERSION = 2
 CLAIM_MARKER = "claims"
+MAX_RAW_CAPTURE_LEN = 4096
 
 DeclaredStatus = Literal["implemented", "todo", "skipped"]
 ClaimStatus = Literal["implemented", "todo", "skipped", "broken"]
 StepStatus = Literal["passed", "failed", "skipped"]
 
-DECLARED_STATUSES: frozenset[str] = frozenset({"implemented", "todo", "skipped"})
 STATUS_SEVERITY: dict[ClaimStatus, int] = {
     "implemented": 0,
     "skipped": 1,
@@ -125,6 +125,17 @@ def validate_claim_tags(raw_tags: object, *, context: str | None = None) -> tupl
             raise ValueError(msg)
         clean_tags.append(tag.strip())
     return tuple(sorted(set(clean_tags)))
+
+
+@dataclass(frozen=True, slots=True)
+class MaskedValue:
+    """Explicitly redacted value wrapper for `record()` calls."""
+
+    raw: object
+
+    @override
+    def __repr__(self) -> str:
+        return "masked('***')"
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,7 +432,6 @@ class IndexReport:
 
 __all__ = [
     "CLAIM_MARKER",
-    "DECLARED_STATUSES",
     "RESERVED_SLUGS",
     "SCHEMA_VERSION",
     "STATUS_SEVERITY",
@@ -434,6 +444,7 @@ __all__ = [
     "IndexReport",
     "JsonScalar",
     "JsonValue",
+    "MaskedValue",
     "ModuleReport",
     "ModuleSummary",
     "OpenItem",

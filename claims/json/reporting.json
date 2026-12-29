@@ -144,7 +144,7 @@
         "cli",
         "reporting"
       ],
-      "title": "`pytest -m claims`, `--claims-preview[=json]`, and `claims_markdown` streamline local and CI workflows"
+      "title": "`pytest -m claims`, `--claims-preview`, `--claims-preview-json`, and `claims_markdown` streamline local and CI workflows"
     },
     {
       "cases": [

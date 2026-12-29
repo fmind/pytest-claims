@@ -11,6 +11,10 @@
               "value": true
             },
             {
+              "key": "undecorated_rejected",
+              "value": true
+            },
+            {
               "key": "misplaced_rejected",
               "value": true
             }
@@ -23,7 +27,7 @@
             },
             {
               "status": "passed",
-              "title": "Verify modifier flags without --claims and @claim outside claims_root both fail fast"
+              "title": "Verify modifier flags, undecorated claims, and @claim outside claims_root all fail fast"
             }
           ]
         }
@@ -42,7 +46,7 @@
         "cli",
         "lifecycle"
       ],
-      "title": "Plain `pytest` enforces lifecycle marks and rejects misplaced `@claim` tests or standalone modifier flags"
+      "title": "Plain `pytest` enforces lifecycle marks and rejects misplaced or undecorated claims and standalone modifier flags"
     },
     {
       "cases": [

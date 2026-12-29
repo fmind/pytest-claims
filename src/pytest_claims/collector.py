@@ -76,15 +76,28 @@ class CallCollector:
         return set(self._initial_secrets) | self._dynamic_secrets.keys()
 
     def _remember_secrets(self, items: Iterable[str]) -> None:
-        for secret in sorted(items, key=lambda s: (len(s), s)):
+        # LRU mode (secrets_only) inserts longest last to survive front-eviction;
+        # fixed-cap mode inserts longest first so full secrets win over short fragments.
+        ordered = sorted(items, key=(lambda s: (len(s), s)) if self.secrets_only else (lambda s: (-len(s), s)))
+        for secret in ordered:
             if secret in self._initial_secrets:
                 continue
             if secret in self._dynamic_secrets:
-                del self._dynamic_secrets[secret]
-            self._dynamic_secrets[secret] = None
+                if self.secrets_only:
+                    del self._dynamic_secrets[secret]
+                    self._dynamic_secrets[secret] = None
+                continue
             if self.secrets_only:
+                self._dynamic_secrets[secret] = None
                 while len(self._dynamic_secrets) > MAX_SECRETS_PER_CASE:
                     del self._dynamic_secrets[next(iter(self._dynamic_secrets))]
+            elif len(self._dynamic_secrets) < MAX_SECRETS_PER_CASE:
+                self._dynamic_secrets[secret] = None
+
+    def _harvest_only(self, value: object, *, key: str | None = None) -> None:
+        batch: set[str] = set()
+        harvest_secrets(value, batch, key=key)
+        self._remember_secrets(batch)
 
     def add_subtest_outcome(self, status: ClaimStatus, raw_reason: str | None) -> None:
         """Buffer a mid-call pytest 9 subtest outcome for deferred scrubbing at call end."""
@@ -92,20 +105,24 @@ class CallCollector:
 
     def add_record_text(self, value: object) -> None:
         """Record a positional note eagerly with unconditional secret harvesting and deferred scrubbing."""
-        batch: set[str] = set()
-        harvest_secrets(value, batch)
-        self._remember_secrets(batch)
+        if isinstance(value, str):
+            if self.secrets_only or self.records_truncated:
+                return
+            if len(self._pending_records) >= MAX_RECORDS_PER_CASE:
+                self._pending_records.append(("text_str", None, TRUNCATION_MARKER))
+                self.records_truncated = True
+                return
+            raw_bounded = value[:MAX_RAW_CAPTURE_LEN]
+            if raw_bounded.strip():
+                self._pending_records.append(("text_str", None, raw_bounded))
+            return
         if self.secrets_only or self.records_truncated:
+            self._harvest_only(value)
             return
         if len(self._pending_records) >= MAX_RECORDS_PER_CASE:
+            self._harvest_only(value)
             self._pending_records.append(("text_str", None, TRUNCATION_MARKER))
             self.records_truncated = True
-            return
-        if isinstance(value, str):
-            raw_bounded = value[:MAX_RAW_CAPTURE_LEN]
-            if not raw_bounded.strip():
-                return
-            self._pending_records.append(("text_str", None, raw_bounded))
             return
         norm_secrets: set[str] = set()
         norm = normalize_record_value(value, self.scrubber, secret_sink=norm_secrets, max_len=MAX_RAW_CAPTURE_LEN)
@@ -118,17 +135,17 @@ class CallCollector:
 
     def add_record_kw(self, key: str, value: object) -> None:
         """Record a keyword fact eagerly with unconditional secret harvesting and sensitive-key masking."""
-        batch: set[str] = set()
-        harvest_secrets(value, batch, key=key)
-        self._remember_secrets(batch)
         if self.secrets_only or self.records_truncated:
+            self._harvest_only(value, key=key)
             return
         if len(self._pending_records) >= MAX_RECORDS_PER_CASE:
+            self._harvest_only(value, key=key)
             self._pending_records.append(("text_str", None, TRUNCATION_MARKER))
             self.records_truncated = True
             return
         clean_key = sanitize_single_line(key, self.scrubber, max_len=MAX_RAW_CAPTURE_LEN)
         if not clean_key:
+            self._harvest_only(value, key=key)
             return
         force_mask = should_mask_entry(key, value)
         norm_secrets: set[str] = set()

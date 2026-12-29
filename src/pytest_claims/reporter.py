@@ -11,7 +11,9 @@ import pytest
 
 from pytest_claims.aggregate import NodeExecution, build_reports
 from pytest_claims.api import bind_collector, reset_collector
-from pytest_claims.markers import PARSED_MARK_KEY, parse_claim_mark
+from pytest_claims.collector import CallCollector
+from pytest_claims.markdown import compute_module_claim_anchors
+from pytest_claims.markers import PARSED_MARK_KEY, ClaimsRootMatcher, parse_claim_mark
 from pytest_claims.models import (
     STATUS_SEVERITY,
     IndexReport,
@@ -19,14 +21,12 @@ from pytest_claims.models import (
     StatusCounts,
     worst_status,
 )
-from pytest_claims.redaction import augment_secrets_with_scrubber, sanitize_single_line
 from pytest_claims.render import (
     render_index_json,
     render_index_markdown,
     render_module_json,
     render_module_markdown,
 )
-from pytest_claims.sanitize import scrub_json_value
 from pytest_claims.storage import (
     INDEX_JSON_REL,
     INDEX_MD_REL,
@@ -45,12 +45,10 @@ from pytest_claims.targets import (
 from pytest_claims.text import PathScrubber
 from pytest_claims.wire import PhasePayload
 from pytest_claims.worker import (
-    CallCollector,
     CollectionState,
     ParsedClaimMeta,
-    PhaseContext,
     build_claim_meta,
-    classify_phase,
+    build_phase_payload,
     classify_subtest_raw,
     extract_cached_tmp_path,
 )
@@ -91,9 +89,15 @@ def _extract_payload(report: pytest.TestReport) -> PhasePayload | None:
 
 
 class ClaimsReporter:
-    """Session reporter registered only when `--claims`, `--claims-check`, or `--claims-preview` is active."""
+    """Session reporter registered only when a claims output or preview flag is active."""
 
-    def __init__(self, config: pytest.Config, options: ReporterConfig) -> None:
+    def __init__(
+        self,
+        config: pytest.Config,
+        options: ReporterConfig,
+        *,
+        root_matcher: ClaimsRootMatcher | None = None,
+    ) -> None:
         """Initialize the session reporter with validated paths and mode options."""
         self.config = config
         self.raw_rootpath = Path(config.rootpath)
@@ -104,6 +108,7 @@ class ClaimsReporter:
         self.claims_root = options.claims_root
         self.claims_dir = options.claims_dir
         self.markdown = options.markdown
+        self._root_matcher = root_matcher or ClaimsRootMatcher(config, claims_root=options.claims_root)
         self.include_source_lines = bool(config.getini("claims_source_lines"))
         self._basetemp = resolve_basetemp(config)
         self._scrubber: PathScrubber | None = None
@@ -153,7 +158,7 @@ class ClaimsReporter:
             scrubber=self._get_scrubber(),
         )
         for item in items:
-            if not item.path.resolve().is_relative_to(self.claims_root):
+            if not self._root_matcher.contains(item.path):
                 continue
             parsed = item.stash.get(PARSED_MARK_KEY, None) or parse_claim_mark(item)
             item.stash[_CLAIM_META_KEY] = build_claim_meta(item, parsed, state)
@@ -168,7 +173,7 @@ class ClaimsReporter:
     def pytest_deselected(self, items: Sequence[pytest.Item]) -> None:
         """Count deselected claim tests so partial runs never overwrite reports."""
         for item in items:
-            if _CLAIM_META_KEY in item.stash or item.path.resolve().is_relative_to(self.claims_root):
+            if _CLAIM_META_KEY in item.stash or self._root_matcher.contains(item.path):
                 self._deselected_claim_count += 1
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
@@ -251,58 +256,15 @@ class ClaimsReporter:
                 collector.add_subtest_outcome(sub_status, sub_raw_reason)
             return
 
-        secrets = set(meta.param_secrets)
-        if collector is not None:
-            secrets.update(collector.secret_values)
+        # Defer attaching meta until `call` (or failing/skipped `setup`/`teardown`) so runtime
+        # secrets scrub `meta.params` before leaving the worker and `--setup-only` cannot fabricate claims.
+        include_meta = call.when == "call" or (not item.stash.get(_META_SENT_KEY, False) and not report.passed)
         scrubber = (
             collector.scrubber if collector is not None else self._get_scrubber(test_tmp=extract_cached_tmp_path(item))
         )
-        effective_secrets = augment_secrets_with_scrubber(secrets, scrubber)
-        subtest_outcomes = collector.subtest_outcomes if (call.when == "call" and collector is not None) else ()
-        phase_status, phase_reason = classify_phase(
-            report,
-            call,
-            PhaseContext(
-                meta=meta,
-                scrubber=scrubber,
-                secrets=effective_secrets,
-                subtest_outcomes=subtest_outcomes,
-                pre_augmented=True,
-            ),
-        )
-        steps = collector.freeze_steps() if (call.when == "call" and collector is not None) else ()
-        records = collector.freeze_records() if (call.when == "call" and collector is not None) else ()
-
-        # Defer attaching meta until `call` (or failing/skipped `setup`/`teardown`) so runtime
-        # secrets scrub `meta.params` before leaving the worker and `--setup-only` cannot fabricate claims.
-        should_send_meta = call.when == "call" or (not item.stash.get(_META_SENT_KEY, False) and not report.passed)
-        wire_meta = None
-        if should_send_meta:
-            scrubbed_params = tuple(
-                (
-                    sanitize_single_line(k, scrubber, max_len=128, secret_values=effective_secrets, pre_augmented=True),
-                    scrub_json_value(v, effective_secrets, scrubber, pre_augmented=True),
-                )
-                for k, v in meta.wire.params
-            )
-            scrubbed_case_id = (
-                sanitize_single_line(
-                    meta.wire.case_id, scrubber, max_len=128, secret_values=effective_secrets, pre_augmented=True
-                )
-                if meta.wire.case_id is not None
-                else None
-            )
-            wire_meta = meta.to_wire_meta(scrubbed_params=scrubbed_params, scrubbed_case_id=scrubbed_case_id)
+        payload = build_phase_payload(report, call, meta, collector, scrubber, include_meta=include_meta)
+        if include_meta:
             item.stash[_META_SENT_KEY] = True
-
-        payload = PhasePayload(
-            when=call.when,
-            status=phase_status,
-            reason=phase_reason,
-            steps=steps,
-            records=records,
-            meta=wire_meta,
-        )
         report.user_properties.append((_USER_PROP_KEY, payload.to_dict()))
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
@@ -365,12 +327,15 @@ class ClaimsReporter:
         for mod in modules:
             files[f"{JSON_SUBDIR}/{mod.slug}.json"] = render_module_json(mod)
         if self.markdown:
+            anchors_by_module = {mod.slug: compute_module_claim_anchors(mod) for mod in modules}
             files[INDEX_MD_REL] = render_index_markdown(
-                index, modules=modules, has_context=has_context_file(self.claims_dir, rootpath=self.rootpath)
+                index,
+                anchors_by_module=anchors_by_module,
+                has_context=has_context_file(self.claims_dir, rootpath=self.rootpath),
             )
             for mod in modules:
                 files[f"{mod.slug}.md"] = render_module_markdown(
-                    mod, rootpath=self.rootpath, claims_dir=self.claims_dir
+                    mod, rootpath=self.rootpath, claims_dir=self.claims_dir, anchors=anchors_by_module[mod.slug]
                 )
         return files
 
@@ -385,7 +350,7 @@ class ClaimsReporter:
             return
         preview_markdown = self.preview_format == "markdown"
         try:
-            modules, index = build_reports(self._executions, markdown=(True if preview_markdown else self.markdown))
+            modules, index = build_reports(self._executions, markdown=self.markdown)
         except ValueError as exc:
             self._note(f"error: {exc}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -396,20 +361,26 @@ class ClaimsReporter:
         counts = index.counts
         self._note(f"preview {_format_counts_summary(len(modules), counts)[:-1]}; no files written)")
         if preview_markdown:
+            anchors_by_module = {mod.slug: compute_module_claim_anchors(mod) for mod in modules}
             if len(modules) > 1:
                 self._summary_preview.append(
                     (
                         INDEX_MD_REL,
                         render_index_markdown(
                             index,
-                            modules=modules,
+                            anchors_by_module=anchors_by_module,
                             has_context=has_context_file(self.claims_dir, rootpath=self.rootpath),
                         ),
                     )
                 )
             for mod in modules:
                 self._summary_preview.append(
-                    (f"{mod.slug}.md", render_module_markdown(mod, rootpath=self.rootpath, claims_dir=self.claims_dir))
+                    (
+                        f"{mod.slug}.md",
+                        render_module_markdown(
+                            mod, rootpath=self.rootpath, claims_dir=self.claims_dir, anchors=anchors_by_module[mod.slug]
+                        ),
+                    )
                 )
             return
         if len(modules) > 1:

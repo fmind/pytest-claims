@@ -18,14 +18,14 @@ from pytest_claims.api import (
     reset_collector,
     step,
 )
+from pytest_claims.collector import CallCollector
+from pytest_claims.fs import confine_subdir
 from pytest_claims.models import SCHEMA_VERSION
 from pytest_claims.storage import (
     INDEX_JSON_REL,
     INDEX_MD_REL,
     MAX_INDEX_JSON_BYTES,
-    SchemaVersionMismatchError,
     check_claims_dir,
-    confine_subdir,
     format_check_diff,
     has_context_file,
     read_owned_files,
@@ -33,7 +33,6 @@ from pytest_claims.storage import (
 )
 from pytest_claims.text import TRUNCATION_MARKER, PathScrubber
 from pytest_claims.wire import ClaimWireMeta, PhasePayload
-from pytest_claims.worker import CallCollector
 
 
 def _valid_index_json(modules: list[dict[str, object]], *, markdown: bool = True) -> str:
@@ -115,7 +114,7 @@ def test_read_owned_files_rejects_corrupt_oversized_and_tampered_index(tmp_path:
             read_owned_files(claims_dir)
 
     index_path.write_text(json.dumps({"schema_version": SCHEMA_VERSION + 99, "modules": []}), encoding="utf-8")
-    with pytest.raises(SchemaVersionMismatchError, match="Unsupported schema_version"):
+    with pytest.raises(RuntimeError, match="Unsupported schema_version"):
         read_owned_files(claims_dir)
 
     index_path.write_text(json.dumps({"schema_version": SCHEMA_VERSION, "modules": "bad"}), encoding="utf-8")
@@ -232,13 +231,9 @@ def test_write_and_check_claims_dir_lifecycle_pruning_diffs_and_guards(tmp_path:
         json.dumps({"schema_version": SCHEMA_VERSION + 1, "modules": []}),
         encoding="utf-8",
     )
-    with pytest.raises(
-        SchemaVersionMismatchError, match=r"Unsupported schema_version.*Remove generated files.*--claims"
-    ):
+    with pytest.raises(RuntimeError, match=r"Unsupported schema_version.*Remove generated files.*--claims"):
         check_claims_dir(claims_dir, root, beta_files)
-    with pytest.raises(
-        SchemaVersionMismatchError, match=r"Unsupported schema_version.*Remove generated files.*--claims"
-    ):
+    with pytest.raises(RuntimeError, match=r"Unsupported schema_version.*Remove generated files.*--claims"):
         write_claims_dir(claims_dir, root, beta_files)
 
     # Truncated diff formatting respects max_lines.
@@ -400,6 +395,11 @@ def test_api_claim_validation_and_collector_step_record_caps(tmp_path: Path) -> 
 
     record("ok", count=1, roles={"admin"})
     record(api_key=b"synth-bytes-secret-1111")
+    record(api_key=cast(Any, [b"synth-bytes-secret-1111"]))
+    record(credentials=cast(Any, {"raw": b"synth-bytes-secret-1111"}))
+    record(headers=cast(Any, {"Authorization": [CustomObj()]}))
+    record(token=cast(Any, {1: "synth-non-str-secret"}))
+    record(api_key=range(10_000_000))
     record(auth=cast(Any, Auth("alice", b"synth-bytes-secret-1111")))
     record(nums=range(10_000_000))
     dag: Any = [0] * 32
@@ -490,8 +490,12 @@ def test_api_claim_validation_and_collector_step_record_caps(tmp_path: Path) -> 
 
 
 def test_storage_dir_fd_pinning_resists_subdir_symlink_swap(tmp_path: Path) -> None:
+    import sys
+
     from pytest_claims import fs
 
+    if sys.platform == "linux":
+        assert fs.SUPPORTS_DIR_FD is True
     if not fs.SUPPORTS_DIR_FD:
         pytest.skip("POSIX dir_fd not supported on this platform")
 
@@ -572,7 +576,7 @@ def test_read_owned_files_rejects_symlink_dir_and_windows_junctions(
     with pytest.raises(ValueError, match="symlink"):
         read_owned_files(parent_root / "sym_parent" / "sub", rootpath=parent_root)
 
-    # Simulate Windows NTFS junctions across confine_subdir, open_pinned_dir, open_subdir, and rmdir_if_empty.
+    # Simulate Windows NTFS junctions across confine_subdir, open_pinned_dir, and open_subdir.
     monkeypatch.setattr(fs, "SUPPORTS_DIR_FD", False)
     root = tmp_path / "repo"
     (root / "claims" / "json").mkdir(parents=True)
@@ -591,10 +595,6 @@ def test_read_owned_files_rejects_symlink_dir_and_windows_junctions(
         fs.open_pinned_dir(root / "j_claims")
     with pytest.raises(RuntimeError, match="symlink"):
         read_owned_files(root / "claims")
-    claims_h = fs.open_pinned_dir(root / "claims")
-    assert claims_h is not None
-    with claims_h:
-        claims_h.rmdir_if_empty("json")
     assert (root / "claims" / "json").exists()
 
 
@@ -682,8 +682,6 @@ def test_dir_handle_leaf_guards_windows_toctou_parent_context_and_eager_claim_va
         for bad_leaf in ("", ".", "..", "../evil", "a/b", "a\\b"):
             with pytest.raises(ValueError, match="Unsafe"):
                 handle.read_regular_bytes(bad_leaf, max_bytes=128)
-            with pytest.raises(ValueError, match="Unsafe"):
-                handle.rmdir_if_empty(bad_leaf)
 
     # Simulate Windows non-O_NOFOLLOW read_regular_bytes detecting swapped (st_dev, st_ino).
     target = claims_dir / "note.md"
@@ -724,3 +722,16 @@ def test_dir_handle_leaf_guards_windows_toctou_parent_context_and_eager_claim_va
         claim_any("Valid", tags="auth")
     with pytest.raises(ValueError, match="Invalid claim tags"):
         claim_any("Valid", tags=("ok", "  "))
+
+
+def test_package_exposes_lazy_version_and_null_handler() -> None:
+    import logging
+
+    import pytest_claims
+
+    assert isinstance(pytest_claims.__version__, str)
+    assert pytest_claims.__version__
+    logger = logging.getLogger("pytest_claims")
+    assert any(isinstance(handler, logging.NullHandler) for handler in logger.handlers)
+    with pytest.raises(AttributeError):
+        pytest_claims.__getattr__("nonexistent_public_symbol")

@@ -13,17 +13,18 @@ from pytest_claims.models import (
     SourceLocation,
     StepRecord,
     coerce_json_value,
+    validate_claim_status,
 )
 
 
 def _parse_declared_status(raw: object) -> DeclaredStatus:
-    if raw == "implemented":
-        return "implemented"
-    if raw == "todo":
-        return "todo"
-    if raw == "skipped":
-        return "skipped"
-    raise ValueError(f"Invalid declared claim status: {raw!r}")
+    try:
+        parsed = validate_claim_status(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid declared claim status: {raw!r}") from exc
+    if parsed is None:
+        raise ValueError(f"Invalid declared claim status: {raw!r}")
+    return parsed
 
 
 def _parse_claim_status(raw: object) -> ClaimStatus:

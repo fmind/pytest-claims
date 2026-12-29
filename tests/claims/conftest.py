@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -15,6 +18,49 @@ FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 type CopyFixture = Callable[[str], Path]
 type WriteProject = Callable[[str, Mapping[str, str]], Path]
 type RunPytest = Callable[..., subprocess.CompletedProcess[str]]
+
+_DISABLED_PLUGINS: tuple[str, ...] = (
+    "-p",
+    "no:hypothesispytest",
+    "-p",
+    "no:rerunfailures",
+    "-p",
+    "no:socket",
+    "-p",
+    "no:timeout",
+)
+
+
+def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    if os.name == "nt":
+        proc.kill()
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pgid, signal.SIGKILL)
+
+
+def _subprocess_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_CURRENT_TEST", None)
+    return env
+
+
+def _plugin_args(args: tuple[str, ...]) -> list[str]:
+    flags = list(_DISABLED_PLUGINS)
+    if not any(arg == "-n" or arg.startswith("-n") for arg in args):
+        flags.extend(["-p", "no:xdist"])
+    if not any(arg.startswith("--randomly") for arg in args):
+        flags.extend(["-p", "no:randomly"])
+    return flags
 
 
 @pytest.fixture
@@ -47,17 +93,26 @@ def write_project(tmp_path: Path) -> WriteProject:
 
 @pytest.fixture
 def run_pytest() -> RunPytest:
-    """Execute `pytest` in a subprocess inside the given project directory."""
+    """Execute `pytest` in a clean, process-group-isolated subprocess inside `cwd`."""
 
     def _run(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-m", "pytest", *args],
+        cmd = [sys.executable, "-m", "pytest", *_plugin_args(args), *args]
+        proc = subprocess.Popen(
+            cmd,
             cwd=cwd,
+            env=_subprocess_env(),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            check=False,
-            timeout=45,
+            start_new_session=(os.name != "nt"),
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=45)
+        except BaseException:
+            _terminate_process_group(proc)
+            proc.wait(timeout=5)
+            raise
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
     return _run

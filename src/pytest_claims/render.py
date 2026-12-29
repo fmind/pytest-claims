@@ -148,17 +148,14 @@ def _format_reason_line(status: str, reason: str) -> str:
     return f"{label}: {escape_md_inline(reason)}"
 
 
-def _render_metadata_block(claim: ClaimRecord, *, rootpath: Path, claims_dir: Path) -> list[str]:
-    items: list[str] = []
-    source_link = _format_source_markdown_link(claim.source, rootpath=rootpath, claims_dir=claims_dir)
-    if source_link:
-        items.append(f"- Source: {source_link}")
+def _render_claim_footer(claim: ClaimRecord, *, rootpath: Path, claims_dir: Path) -> str:
+    parts = [f"Status: {_format_status(claim.status)}"]
+    if source_link := _format_source_markdown_link(claim.source, rootpath=rootpath, claims_dir=claims_dir):
+        parts.append(f"Source: {source_link}")
     if claim.tags:
         tag_str = " ".join(format_code_span(tag) for tag in claim.tags)
-        items.append(f"- Tags: {tag_str}")
-    if not items:
-        return []
-    return ["Metadata:", "", *items]
+        parts.append(f"Tags: {tag_str}")
+    return " | ".join(parts)
 
 
 def _render_single_case(case: CaseRecord) -> list[str]:
@@ -251,30 +248,61 @@ def _render_parametrized_cases(cases: tuple[CaseRecord, ...], *, omitted_cases: 
     return lines
 
 
+def _link_if_anchor(label: str, anchor: str) -> str:
+    return f"[{label}](#{anchor})" if anchor else label
+
+
+def _build_overview_row(
+    claim: ClaimRecord,
+    *,
+    anchor: str,
+    source_cell: str,
+    has_sections: bool,
+    has_explicit_id: bool,
+) -> list[str]:
+    row = [_format_status(claim.status)]
+    if has_sections:
+        row.append(escape_md_heading(claim.section, escape_pipes=True) if claim.section is not None else "")
+    title_cell = escape_md_heading(claim.title, escape_pipes=True)
+    if not has_explicit_id:
+        row.extend([_link_if_anchor(title_cell, anchor), source_cell])
+        return row
+    if claim.id_explicit:
+        id_cell = _link_if_anchor(escape_md_heading(claim.id, escape_pipes=True), anchor)
+        row.extend([id_cell, title_cell, source_cell])
+        return row
+    row.extend(["", _link_if_anchor(title_cell, anchor), source_cell])
+    return row
+
+
 def _render_overview_table(
     claims: tuple[ClaimRecord, ...],
-    anchors: dict[str, str],
+    anchors: Mapping[str, str],
     *,
     rootpath: Path,
     claims_dir: Path,
 ) -> list[str]:
     has_sections = any(claim.section is not None for claim in claims)
-    headers = ["Status", "Section", "Claim", "Source"] if has_sections else ["Status", "Claim", "Source"]
-    rows: list[list[str]] = []
-    for claim in claims:
-        status_cell = _format_status(claim.status)
-        title_cell = escape_md_heading(claim.title, escape_pipes=True)
-        label = f"{escape_md_heading(claim.id, escape_pipes=True)}: {title_cell}" if claim.id_explicit else title_cell
-        anchor = anchors.get(claim.id, "")
-        claim_cell = f"[{label}](#{anchor})" if anchor else label
-        source_cell = _format_source_markdown_link(
-            claim.source, rootpath=rootpath, claims_dir=claims_dir, in_table=True
+    has_explicit_id = any(claim.id_explicit for claim in claims)
+    headers = ["Status"]
+    if has_sections:
+        headers.append("Section")
+    if has_explicit_id:
+        headers.append("ID")
+    headers.extend(["Title", "Source"])
+
+    rows = [
+        _build_overview_row(
+            claim,
+            anchor=anchors.get(claim.id, ""),
+            source_cell=_format_source_markdown_link(
+                claim.source, rootpath=rootpath, claims_dir=claims_dir, in_table=True
+            ),
+            has_sections=has_sections,
+            has_explicit_id=has_explicit_id,
         )
-        if has_sections:
-            section_cell = escape_md_heading(claim.section, escape_pipes=True) if claim.section is not None else ""
-            rows.append([status_cell, section_cell, claim_cell, source_cell])
-        else:
-            rows.append([status_cell, claim_cell, source_cell])
+        for claim in claims
+    ]
     return ["## Overview", "", *_render_table(headers, rows)]
 
 
@@ -284,7 +312,7 @@ def _render_claim(claim: ClaimRecord, *, heading_level: str, rootpath: Path, cla
         heading = f"{heading_level} {escape_md_heading(claim.id)}: {title_text}"
     else:
         heading = f"{heading_level} {title_text}"
-    lines = ["", heading, "", f"Status: {_format_status(claim.status)}"]
+    lines = ["", heading]
 
     if claim.summary and (md_summary := sanitize_markdown_body(claim.summary)):
         lines.extend(["", md_summary])
@@ -292,8 +320,7 @@ def _render_claim(claim: ClaimRecord, *, heading_level: str, rootpath: Path, cla
         lines.extend(_render_parametrized_cases(claim.cases, omitted_cases=claim.omitted_cases))
     elif claim.cases:
         lines.extend(_render_single_case(claim.cases[0]))
-    if meta_lines := _render_metadata_block(claim, rootpath=rootpath, claims_dir=claims_dir):
-        lines.extend(["", *meta_lines])
+    lines.extend(["", _render_claim_footer(claim, rootpath=rootpath, claims_dir=claims_dir)])
     return lines
 
 
@@ -324,8 +351,7 @@ def _render_modules_section(modules: tuple[ModuleSummary, ...]) -> list[str]:
 
 def _render_open_items_section(
     open_items: tuple[OpenItem, ...],
-    *,
-    anchors_by_module: Mapping[str, Mapping[str, str]],
+    anchors_by_module: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[str]:
     has_details = any(item.reason for item in open_items)
     open_headers = ["Status", "Module", "Claim"] + (["Details"] if has_details else [])
@@ -337,7 +363,7 @@ def _render_open_items_section(
         label = (
             f"{escape_md_heading(item.claim_id, escape_pipes=True)}: {title_cell}" if item.id_explicit else title_cell
         )
-        anchor = anchors_by_module.get(item.module_slug, {}).get(item.claim_id, "")
+        anchor = anchors_by_module.get(item.module_slug, {}).get(item.claim_id, "") if anchors_by_module else ""
         claim_target = f"{mod_file}#{anchor}" if anchor else mod_file
         claim_link = f"[{label}]({claim_target})"
         row = [_format_status(item.status), mod_link, claim_link]
@@ -371,16 +397,24 @@ def _render_tags_section(tags: tuple[TagSummary, ...]) -> list[str]:
     ]
 
 
-def render_module_markdown(report: ModuleReport, *, rootpath: Path, claims_dir: Path) -> str:
+def render_module_markdown(
+    report: ModuleReport,
+    *,
+    rootpath: Path,
+    claims_dir: Path,
+    anchors: Mapping[str, str] | None = None,
+) -> str:
     """Render deterministic, `dprint`-clean GFM for one module report."""
     lines = [f"# {escape_md_heading(report.title)}"]
     if report.description and (md_desc := sanitize_markdown_body(report.description)):
         lines.extend(["", md_desc])
     lines.extend(["", *_render_counts_table(report.counts)])
 
-    anchors = compute_module_claim_anchors(report)
+    resolved_anchors = compute_module_claim_anchors(report) if anchors is None else anchors
     if report.claims:
-        lines.extend(["", *_render_overview_table(report.claims, anchors, rootpath=rootpath, claims_dir=claims_dir)])
+        lines.extend(
+            ["", *_render_overview_table(report.claims, resolved_anchors, rootpath=rootpath, claims_dir=claims_dir)]
+        )
 
     unsectioned, section_order, section_claims, section_descs = group_module_sections(report.claims)
     for claim in unsectioned:
@@ -399,10 +433,14 @@ def render_module_markdown(report: ModuleReport, *, rootpath: Path, claims_dir: 
 def render_index_markdown(
     report: IndexReport,
     *,
-    modules: Sequence[ModuleReport] = (),
+    modules: Sequence[ModuleReport] | None = None,
+    anchors_by_module: Mapping[str, Mapping[str, str]] | None = None,
     has_context: bool = False,
 ) -> str:
     """Render deterministic, `dprint`-clean GFM for `claims/README.md`."""
+    resolved_anchors: Mapping[str, Mapping[str, str]] | None = anchors_by_module
+    if resolved_anchors is None and modules is not None:
+        resolved_anchors = {mod.slug: compute_module_claim_anchors(mod) for mod in modules}
     lines = ["# Claims"]
     if has_context:
         lines.extend(["", "See [CONTEXT.md](CONTEXT.md) for background context and agreed assumptions."])
@@ -410,8 +448,7 @@ def render_index_markdown(
     if report.modules:
         lines.extend(_render_modules_section(report.modules))
     if report.open_items:
-        anchors_by_module = {mod.slug: compute_module_claim_anchors(mod) for mod in modules}
-        lines.extend(_render_open_items_section(report.open_items, anchors_by_module=anchors_by_module))
+        lines.extend(_render_open_items_section(report.open_items, resolved_anchors))
     if report.tags:
         lines.extend(_render_tags_section(report.tags))
     return "\n".join(lines) + "\n"

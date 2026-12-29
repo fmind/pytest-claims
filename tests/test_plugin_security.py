@@ -560,6 +560,74 @@ def test_edge_secret_redaction() -> None:
         assert forbidden not in props
 
 
+def test_over_limit_secret_tail_never_leaks_in_errors_or_xfail(pytester: pytest.Pytester) -> None:
+    write_file(
+        pytester.path,
+        "tests/claims/test_long_tail.py",
+        '''"""Long Tail Secrets"""
+
+import pytest
+
+from pytest_claims import claim, masked, record
+
+OVER_LIMIT = "S" * 4096 + "SECRET-TAIL-9999"
+WS_OVER_LIMIT = " " * 20 + "W" * 4076 + "WS-TAIL-8888"
+NL_OVER_LIMIT = "\\n" * 20 + "N" * 4076 + "NL-TAIL-7777"
+
+
+@claim(id="TAIL-ERR")
+def test_long_secret_tail_in_assertion() -> None:
+    """Assertion errors echoing >4096-char secrets never leak the unharvested tail."""
+    record(token=masked(OVER_LIMIT))
+    raise AssertionError(f"Auth failed: {OVER_LIMIT}")
+
+
+@claim(id="TAIL-WS")
+def test_leading_whitespace_long_secret_tail() -> None:
+    """Leading whitespace before >4096-char secrets never shifts tails into capture."""
+    record(token=masked(WS_OVER_LIMIT))
+    raise AssertionError(WS_OVER_LIMIT)
+
+
+@claim(id="TAIL-NL")
+def test_leading_newline_long_secret_tail() -> None:
+    """Leading newlines before >4096-char secrets never shift tails into capture."""
+    record(token=masked(NL_OVER_LIMIT))
+    pytest.xfail(NL_OVER_LIMIT)
+
+
+@claim(id="TAIL-XFAIL")
+def test_long_secret_tail_in_xfail() -> None:
+    """Xfail reasons echoing >4096-char secrets never leak the unharvested tail."""
+    record(token=masked(OVER_LIMIT))
+    pytest.xfail(f"Xfail token: {OVER_LIMIT}")
+
+
+@claim(id="TAIL-MARK-XFAIL")
+@pytest.mark.xfail(reason=f"Marker token: {OVER_LIMIT}")
+def test_long_secret_tail_in_mark_xfail() -> None:
+    """Marker wasxfail reasons echoing >4096-char secrets never leak the unharvested tail."""
+    record(token=masked(OVER_LIMIT))
+    raise AssertionError("boom")
+''',
+    )
+    junit = pytester.path / "tail.xml"
+    res = pytester.runpytest("tests/claims", "--claims-preview-json", f"--junitxml={junit}")
+    res.assert_outcomes(failed=2, xfailed=3)
+
+    stdout = res.stdout.str()
+    preview = stdout.split("--- preview: json/long-tail.json ---", 1)[1]
+    props = "\n".join(re.findall(r'name="pytest_claims" value="([^"]*)"', junit.read_text(encoding="utf-8")))
+    for forbidden in ("SECRET-TAIL-9999", "WS-TAIL-8888", "NL-TAIL-7777", "SSSSSSSS", "WWWWWWWW", "NNNNNNNN"):
+        assert forbidden not in preview
+        assert forbidden not in props
+    assert '"reason": "Auth failed: ***"' in preview
+    assert '"reason": "xfail: Xfail token: ***"' in preview
+    assert '"reason": "xfail: Marker token: ***"' in preview
+    assert '"reason": "***"' in preview
+    assert '"reason": "xfail: ***"' in preview
+
+
 def test_nested_mapping_key_straddling_limit_redacts_secret_e2e(pytester: pytest.Pytester) -> None:
     write_file(
         pytester.path,
@@ -678,6 +746,11 @@ def test_testpaths_subdirectory_invocation_is_not_partial(pytester: pytest.Pytes
         invocation_params=SimpleNamespace(dir=subdir),
     )
     assert is_target_covering_claims_root(cast(Any, args_config), claims_root) is False
+
+    from pytest_claims.targets import collect_report_under_claims_root
+
+    ancestor_report = SimpleNamespace(fspath=pytester.path / "tests", nodeid="tests")
+    assert collect_report_under_claims_root(cast(Any, ancestor_report), pytester.path.resolve(), claims_root) is True
 
 
 def test_ellipsis_suffix_quote_ascii_json_namedtuple_and_rel_basetemp_e2e(pytester: pytest.Pytester) -> None:

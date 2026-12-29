@@ -8,6 +8,8 @@ from typing import Any, NoReturn
 
 import pytest
 
+from pytest_claims.markers import ClaimsRootMatcher
+
 
 class FixtureGuardPlugin:
     """Enforce `claims_forbid_fixtures` statically at collection and dynamically on setup."""
@@ -17,35 +19,14 @@ class FixtureGuardPlugin:
         config: pytest.Config,
         *,
         forbid_fixtures: frozenset[str],
+        root_matcher: ClaimsRootMatcher | None = None,
         claims_root: Path | None = None,
     ) -> None:
         """Initialize the opt-in forbidden-fixture guard for one pytest session."""
         self.config = config
-        self.raw_rootpath = Path(config.rootpath)
         self.forbid_fixtures = forbid_fixtures
-        self._resolved_claims_root: Path | None = claims_root
-        self._under_claims_root_cache: dict[Path, bool] = {}
+        self._root_matcher = root_matcher or ClaimsRootMatcher(config, claims_root=claims_root)
         self._active_claim_nodeid: str | None = None
-
-    def _get_claims_root(self) -> Path:
-        if self._resolved_claims_root is None:
-            from pytest_claims.fs import confine_subdir  # noqa: PLC0415 # keep startup lightweight
-
-            raw_root_opt = self.config.getoption("--claims-root")
-            raw_root = str(self.config.getini("claims_root")) if raw_root_opt is None else str(raw_root_opt)
-            try:
-                self._resolved_claims_root = confine_subdir(self.raw_rootpath, raw_root, option_name="--claims-root")
-            except ValueError as exc:
-                raise pytest.UsageError(str(exc)) from exc
-        return self._resolved_claims_root
-
-    def _is_under_claims_root(self, path: Path) -> bool:
-        cached = self._under_claims_root_cache.get(path)
-        if cached is not None:
-            return cached
-        result = path.resolve().is_relative_to(self._get_claims_root())
-        self._under_claims_root_cache[path] = result
-        return result
 
     @staticmethod
     def _abort_forbidden_fixture(nodeid: str, fixture_name: str) -> NoReturn:
@@ -65,7 +46,7 @@ class FixtureGuardPlugin:
         """Reject forbidden static, transitive, and autouse fixtures under `claims_root`."""
         del session, config
         for item in items:
-            if self._is_under_claims_root(item.path):
+            if self._root_matcher.contains(item.path):
                 forbidden = sorted(set(getattr(item, "fixturenames", ())) & self.forbid_fixtures)
                 if forbidden:
                     joined = ", ".join(forbidden)
@@ -82,7 +63,7 @@ class FixtureGuardPlugin:
     ) -> Generator[None, Any]:
         """Track the active claim node ID across setup, call, subtests, and teardown."""
         del nextitem
-        if not self._is_under_claims_root(item.path):
+        if not self._root_matcher.contains(item.path):
             yield
             return
         prev = self._active_claim_nodeid
@@ -104,7 +85,7 @@ class FixtureGuardPlugin:
         nodeid = self._active_claim_nodeid
         if nodeid is None:
             req_path = getattr(request, "path", None)
-            if isinstance(req_path, Path) and self._is_under_claims_root(req_path):
+            if isinstance(req_path, Path) and self._root_matcher.contains(req_path):
                 nodeid = str(getattr(request.node, "nodeid", req_path))
         if nodeid is not None:
             self._abort_forbidden_fixture(nodeid, fixturedef.argname)
