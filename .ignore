@@ -2,3 +2,5 @@
 
 # Low-value search targets for ripgrep/fd (never list Python sources).
 *.lock
+tests/**/__snapshots__/
+*.min.*

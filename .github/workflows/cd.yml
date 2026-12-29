@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
 # Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: CD
 on:
@@ -14,7 +14,9 @@ concurrency:
   cancel-in-progress: false
 env:
   MISE_LOCKED: "1"
+  MISE_LOCKED_VERIFY_PROVENANCE: "1"
   UV_LOCKED: "1"
+  UV_MALWARE_CHECK: "1"
 jobs:
   ci:
     name: CI
@@ -42,7 +44,7 @@ jobs:
           install_args: --locked -- uv python
           cache: false
       - name: Verify tag matches package version
-        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+        run: pkg_ver="$(uv version --short)" && test "$GITHUB_REF_NAME" = "v${pkg_ver}"
       - name: Build distributions
         run: mise run build
       - name: Upload distributions
@@ -114,11 +116,13 @@ jobs:
         with:
           name: python-package-distributions
           path: dist
+      - name: Generate checksums
+        run: (cd dist && sha256sum -- *.whl *.tar.gz > checksums.txt)
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz
+          gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz dist/checksums.txt
           --verify-tag
           --title "$GITHUB_REF_NAME"
           --notes-from-tag

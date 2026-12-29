@@ -47,10 +47,9 @@ git push origin refs/tags/vX.Y.Z
 
 - Confirm the peeled tag matches `HEAD`.
 - Confirm the release and PEP 740 provenance appear on PyPI for `pytest-claims`.
-- Confirm the immutable GitHub Release and verify its artifact attestations.
-- If creating the GitHub Release manually with `--notes-from-tag`, run `gh release create` inside the local repo checkout without `-R` or `GH_REPO`.
+- Confirm the immutable GitHub Release, its `checksums.txt`, and artifact attestations.
+- On a transient CD failure, rerun only failed jobs with `gh run rerun <run-id> --failed` (PyPI upload skips existing files, and `cd.yml` owns the GitHub Release).
 - Install the published package in an isolated `uv` environment using `--exclude-newer-package pytest-claims=false` so the 2-day cooldown stays enforced on transitive dependencies.
-- On a transient CD failure, rerun only failed jobs (PyPI upload skips existing files).
 
 ```bash
 release_sha="$(git rev-parse HEAD)"

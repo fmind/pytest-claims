@@ -1,4 +1,4 @@
-# :schema https://json.schemastore.org/pyproject.json
+# :schema https://www.schemastore.org/pyproject.json
 # Docs: https://packaging.python.org/en/latest/specifications/pyproject-toml/
 [project]
 name = "pytest-claims"
@@ -36,6 +36,7 @@ claims = "pytest_claims.plugin"
 [dependency-groups]
 dev = [
   "basedpyright>=1.28.0",
+  "coverage>=7.18.1",
   "hypothesis>=6.100",
   "jsonschema>=4.23.0",
   "mypy>=1.15.0",
@@ -167,3 +168,19 @@ empty_parameter_set_mark = "fail_at_collect"
 filterwarnings = ["error"]
 strict = true
 timeout = "60"
+
+[tool.coverage.run]
+source = ["pytest_claims"]
+data_file = ".pytest_cache/.coverage"
+branch = true
+parallel = true
+patch = ["subprocess"]
+
+[tool.coverage.report]
+fail_under = 88
+skip_covered = true
+show_missing = true
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "\\.\\.\\.",
+]

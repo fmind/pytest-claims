@@ -5,8 +5,9 @@
 min_version = "2026.12.12"
 
 [settings]
+disable_backends = ["asdf"]
 lockfile = true
-lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
+lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64", "windows-x64"]
 locked_require_checksum = true
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
@@ -23,19 +24,21 @@ dir = "{{config_root}}"
 uv = "uv run --locked"
 
 [tools]
-arbitre = "3.1.0"
-betterleaks = "2.0.3"
-dprint = "0.67.2"
-lefthook = "2.3.3"
-lychee = "0.24.2"
+arbitre = { version = "3.2.0", os = ["linux", "macos"] }
+betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
+dprint = { version = "0.67.2", os = ["linux", "macos"] }
+lefthook = { version = "2.3.3", os = ["linux", "macos"] }
+lychee = { version = "0.24.2", os = ["linux", "macos"] }
 python = "3.15.3"
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
-shellcheck = "0.12.0"
+shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
 uv = "0.14.0"
+vale = { version = "3.33.1", os = ["linux", "macos"] }
 
 [tasks.all]
-description = "Run static checks, unified tests with claims verification, and build"
-run = [{ task = "check" }, { task = "test" }, { task = "build" }]
+description = "Run static checks and offline coverage-verified tests in parallel, then build"
+depends = ["check", "coverage"]
+run = [{ task = "build" }]
 
 [tasks.build]
 description = "Build the wheel and source distribution"
@@ -56,9 +59,10 @@ run = [
   "lefthook validate",
   "dprint check",
   "lychee --offline --include-fragments --no-progress --extensions md .",
-  "arbitre --strict-exit",
+  "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
+  "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md skills .agents",
 ]
 
 [tasks.claims]
@@ -69,6 +73,17 @@ run = "{{vars.uv}} pytest tests/claims -n auto --dist worksteal --claims"
 [tasks.clean]
 description = "Remove build artifacts and caches"
 run = "rm -rf .cache .coverage* .hypothesis .mypy_cache .pytest_cache .ruff_cache .ty_cache build dist"
+
+[tasks.coverage]
+description = "Run offline tests with branch coverage floors and claims/ drift verification"
+env = { TZ = "UTC", COVERAGE_FILE = "{{config_root}}/.pytest_cache/.coverage" }
+run = [
+  "mkdir -p .pytest_cache",
+  "{{vars.uv}} coverage erase",
+  "{{vars.uv}} coverage run -m pytest -n auto --dist worksteal --claims-check",
+  "{{vars.uv}} coverage combine",
+  "{{vars.uv}} coverage report",
+]
 
 [tasks.format]
 description = "Format Python sources, docs, and config files"
@@ -91,7 +106,9 @@ description = "Run online security audits (weekly in security.yml)"
 output = "summary"
 run = [
   { task = "vuln" },
+  "mise audit --no-global",
   "arbitre --online=strict --strict-exit",
+  "lychee --include-fragments --no-progress --max-concurrency 4 --retry-wait-time 5 --timeout 20 --max-retries 5 --extensions md .",
 ]
 
 [tasks.test]
