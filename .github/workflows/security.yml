@@ -5,7 +5,7 @@ name: Security
 # locked dependencies, and workflows online.
 on:
   schedule:
-    - cron: "17 3 * * 1"
+    - cron: "44 3 * * 1"
   workflow_dispatch:
 permissions: {}
 defaults:
@@ -38,7 +38,7 @@ jobs:
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d
-          install_args: --locked -- uv betterleaks arbitre shellcheck lychee
+          install_args: --locked -- arbitre betterleaks lychee shellcheck uv
           cache: false
       - name: Scan complete Git history
         run: betterleaks git --config .betterleaks.toml --include=history,merges,commit-messages,tag-messages --redact=100 --no-banner

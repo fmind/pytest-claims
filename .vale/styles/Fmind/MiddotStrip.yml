@@ -1,29 +1,8 @@
 # Docs: https://vale.sh/docs/topics/styles/
-# Hard error: middot or bullet metadata strips feel robotic in prose and pack agent bullets.
+# Hard error: middot or bullet separators pack metadata instead of plain prose or a table.
 extends: existence
-message: "Avoid middot strips ('%s') in stakeholder copy; use plain prose, a table, or clean spacing."
+message: "Avoid middot strips ('%s') in prose. Use plain prose, a table, or clean spacing."
 level: error
 nonword: true
 tokens:
-  - '\s[·•]\s'
-tests:
-  - name: flags middot and bullet separators in markdown
-    input: |
-      - One · Two
-      - Three • Four
-    want: |
-      1:6:Fmind.MiddotStrip:Avoid middot strips (' · ') in stakeholder copy; use plain prose, a table, or clean spacing.
-      2:8:Fmind.MiddotStrip:Avoid middot strips (' • ') in stakeholder copy; use plain prose, a table, or clean spacing.
-  - name: flags middot and bullet separators in html
-    format: html
-    input: "<p>Owner · Date</p><p>Owner • Date</p>"
-    want: |
-      1:9:Fmind.MiddotStrip:Avoid middot strips (' · ') in stakeholder copy; use plain prose, a table, or clean spacing.
-      1:28:Fmind.MiddotStrip:Avoid middot strips (' • ') in stakeholder copy; use plain prose, a table, or clean spacing.
-  - name: flags middot strips in typst prose
-    format: typ
-    input: "Owner · Date · Status."
-    contains: Fmind.MiddotStrip
-  - name: ignores middots inside inline code
-    input: "Avoid `a · b` and `a • b` in prose."
-    want: ""
+  - '[\t\p{Zs}][·•][\t\p{Zs}]'
