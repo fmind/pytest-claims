@@ -616,16 +616,21 @@ def test_long_secret_tail_in_mark_xfail() -> None:
     res.assert_outcomes(failed=2, xfailed=3)
 
     stdout = res.stdout.str()
-    preview = stdout.split("--- preview: json/long-tail.json ---", 1)[1]
+    preview_tail = stdout.split("--- preview: json/long-tail.json ---", 1)[1]
+    data = json.loads(preview_tail.split("\n===", 1)[0].strip())
+    serialized = json.dumps(data)
     props = "\n".join(re.findall(r'name="pytest_claims" value="([^"]*)"', junit.read_text(encoding="utf-8")))
     for forbidden in ("SECRET-TAIL-9999", "WS-TAIL-8888", "NL-TAIL-7777", "SSSSSSSS", "WWWWWWWW", "NNNNNNNN"):
-        assert forbidden not in preview
+        assert forbidden not in serialized
         assert forbidden not in props
-    assert '"reason": "Auth failed: ***"' in preview
-    assert '"reason": "xfail: Xfail token: ***"' in preview
-    assert '"reason": "xfail: Marker token: ***"' in preview
-    assert '"reason": "***"' in preview
-    assert '"reason": "xfail: ***"' in preview
+    by_id = {c["id"]: c["cases"][0]["reason"] for c in data["claims"]}
+    assert by_id == {
+        "TAIL-ERR": "Auth failed: ***",
+        "TAIL-WS": "***",
+        "TAIL-NL": "xfail: ***",
+        "TAIL-XFAIL": "xfail: Xfail token: ***",
+        "TAIL-MARK-XFAIL": "xfail: Marker token: ***",
+    }
 
 
 def test_nested_mapping_key_straddling_limit_redacts_secret_e2e(pytester: pytest.Pytester) -> None:
