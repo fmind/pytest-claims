@@ -75,8 +75,8 @@ extend-select = [
   "A",
   "ANN",
   "ARG",
-  "B904",
-  "B905",
+  "ASYNC",
+  "B",
   "C90",
   "D100",
   "D101",
@@ -92,11 +92,14 @@ extend-select = [
   "PERF",
   "PGH",
   "PLC0415",
+  "PLE",
   "PLR0911",
   "PLR0912",
   "PLR0913",
   "PLR0915",
   "PLW0603",
+  "PLW1641",
+  "PLW2901",
   "PT",
   "PTH",
   "RET",
@@ -120,9 +123,6 @@ ignore = [
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
-
-[tool.ruff.lint.pydocstyle]
-convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = [

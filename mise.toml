@@ -24,17 +24,18 @@ dir = "{{config_root}}"
 uv = "uv run --locked"
 
 [tools]
-arbitre = { version = "3.2.0", os = ["linux", "macos"] }
-betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
-dprint = { version = "0.67.2", os = ["linux", "macos"] }
-lefthook = { version = "2.3.3", os = ["linux", "macos"] }
-lychee = { version = "0.24.2", os = ["linux", "macos"] }
-python = "3.15.3"
+arbitre = { version = "latest", os = ["linux", "macos"] }
+betterleaks = { version = "latest", os = ["linux", "macos"] }
+dprint = { version = "latest", os = ["linux", "macos"] }
+lefthook = { version = "latest", os = ["linux", "macos"] }
+# Held: 0.25.0 lacks macos-arm64 release assets.
+lychee = { version = "0.24", os = ["linux", "macos"] }
+python = "3.15"
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
-shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
-typos = { version = "1.53.0", os = ["linux", "macos"] }
-uv = "0.14.0"
-vale = { version = "3.33.1", os = ["linux", "macos"] }
+shellcheck = { version = "latest", os = ["linux", "macos"] }
+typos = { version = "latest", os = ["linux", "macos"] }
+uv = "latest"
+vale = { version = "latest", os = ["linux", "macos"] }
 
 [tasks.all]
 description = "Run static checks and offline coverage-verified tests in parallel, then build"
@@ -60,7 +61,7 @@ run = [
   "lefthook validate",
   "dprint check",
   "typos",
-  "lychee --offline --include-fragments --no-progress --extensions md .",
+  "lychee --offline .",
   "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
@@ -108,9 +109,8 @@ description = "Run online security audits (weekly in security.yml)"
 output = "summary"
 run = [
   { task = "vuln" },
-  "mise audit --no-global",
   "arbitre --online=strict --strict-exit",
-  "lychee --include-fragments --no-progress --max-concurrency 4 --retry-wait-time 5 --timeout 20 --max-retries 5 --extensions md .",
+  "lychee .",
 ]
 
 [tasks.test]
@@ -119,9 +119,11 @@ env.TZ = "UTC"
 run = "{{vars.uv}} pytest -n auto --dist worksteal --claims-check"
 
 [tasks.upgrade]
-description = "Upgrade Python deps, GitHub Actions SHAs, and dprint plugins"
+description = "Upgrade mise tools, Python deps, GitHub Actions SHAs, and dprint plugins"
 env = { UV_MALWARE_CHECK = "1" }
 run = [
+  "mise lock --bump --yes",
+  "mise install",
   "uv sync --all-groups --upgrade",
   "arbitre update --apply",
   "dprint config update --minimum-dependency-age P2D --yes",

@@ -4,6 +4,7 @@
 .coverage*
 .env*
 !.env.example
+fnox.local.toml
 .hypothesis/
 .mypy_cache/
 .pytest_cache/
