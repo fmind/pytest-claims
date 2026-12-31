@@ -35,7 +35,6 @@ python = "3.15"
 shellcheck = { version = "latest", os = ["linux", "macos"] }
 typos = { version = "latest", os = ["linux", "macos"] }
 uv = "latest"
-vale = { version = "latest", os = ["linux", "macos"] }
 
 [tasks.all]
 description = "Run static checks and offline coverage-verified tests in parallel, then build"
@@ -65,7 +64,6 @@ run = [
   "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
-  "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md skills .agents",
 ]
 
 [tasks.claims]

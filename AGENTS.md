@@ -32,7 +32,7 @@ Generated reports under `claims/` are committed living specifications verified v
 - **`src/pytest_claims/`**: Plugin entry point, public API and guards, worker redaction and sanitization, Markdown and JSON renderers, confined storage, and packaged JSON Schema v2.
 - **`tests/` & `tests/claims/`**: Offline unit and `pytester` suites, fixture projects in `tests/fixtures/`, and dogfooded `@claim` specs rendered into `claims/`.
 - **`skills/pytest-claims/` & `.agents/skills/`**: Bundled external user skill ([SKILL.md](skills/pytest-claims/SKILL.md)) and repo release workflow ([release](.agents/skills/release/SKILL.md)).
-- **Docs & config**: [README.md](README.md), [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), [docs/assets/overview.svg](docs/assets/overview.svg), `.vale.ini`, and `mise.toml`.
+- **Docs & config**: [README.md](README.md), [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), [docs/assets/overview.svg](docs/assets/overview.svg), and `mise.toml`.
 - **Policy defaults**: Community and security policies inherit from `fmind/.github`.
 
 ## Gotchas
