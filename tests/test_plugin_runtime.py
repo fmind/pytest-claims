@@ -461,8 +461,8 @@ def test_strict_ty_check_on_annotated_consumer_module(tmp_path: Path, checker: s
 Strict typing proof for the minimal 4-helper API.
 """
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
 
 from pytest_claims import (
     KEY_PK,
@@ -493,7 +493,9 @@ def _wrap_secret(raw: str) -> MaskedValue:
     return masked(raw)
 
 
-def _use_views() -> None:
+@claim
+def test_views_typed() -> None:
+    """Grounded views and adapters type-check strictly."""
     System(name="Demo").inbound("HTTP", peer="Client").verify(accept("ok", lambda: None))
     Entity(model=_TypedItem, fields=("id",)).verify(key(KEY_PK, reject("dup", lambda: None), "id"))
     sm: StateMachine[str] = StateMachine(name="Flow", states=("a", "b"))
@@ -503,12 +505,16 @@ def _use_views() -> None:
         done: CallDone = seq.call("A", "B", "ping")
         done()
         done("pong")
-        wrap_wsgi(seq, "A", "B", lambda _e, _sr: [b"ok"])
+        _ = wrap_wsgi(seq, "A", "B", lambda _e, _sr: [b"ok"])
 
-        async def _asgi_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        async def _asgi_app(
+            scope: dict[str, object],
+            receive: Callable[[], Awaitable[dict[str, object]]],
+            send: Callable[[dict[str, object]], Awaitable[None]],
+        ) -> None:
             del scope, receive, send
 
-        wrap_asgi(seq, "A", "B", _asgi_app)
+        _ = wrap_asgi(seq, "A", "B", _asgi_app)
     _ = (PackageSpec(layers=(Layer(0, ("demo",)),), forbid_imports=(EdgeRule("a", "b"),)), analyze_packages)
 
 
