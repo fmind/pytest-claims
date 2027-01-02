@@ -33,7 +33,7 @@ uv add --group dev pytest-claims
 
 ## Usage
 
-<img src="https://raw.githubusercontent.com/fmind/pytest-claims/main/docs/assets/demo.gif" alt="pytest-claims terminal demo: preview a claim, write Markdown and JSON specs, and verify zero drift." width="760">
+<img src="https://raw.githubusercontent.com/fmind/pytest-claims/main/docs/assets/demo.gif" alt="pytest-claims terminal demo: preview grounded diagrams, write specs, verify zero drift, and diff semantic intent." width="760">
 
 ### 1. Write black-box specs
 
@@ -88,12 +88,6 @@ Generated layout under `claims/` (except hand-written [claims/CONTEXT.md](https:
 - `claims/diagrams/*.md`: Mermaid pages for architecture, views, and requirements.
 
 Use `System`, `Entity`, `StateMachine`, and `sequence` from `pytest_claims` (plus `pytest_claims.packages` and `pytest_claims.httpseq`) for grounded views; run `python -m pydoc pytest_claims` and read [SKILL.md](https://github.com/fmind/pytest-claims/blob/main/skills/pytest-claims/SKILL.md) for patterns.
-
-### Upgrading from v0.3
-
-- **Schema v4**: Remove previously generated files under `claims/` (keep `claims/CONTEXT.md`) and regenerate with `pytest --claims`.
-- **Reserved slugs**: Rename any claim modules named `test_diagrams.py` or `test_requirements.py` (`diagrams` and `requirements` are now reserved).
-- **Public imports**: Import strictly from `pytest_claims`, `pytest_claims.packages`, and `pytest_claims.httpseq` (internals moved under private `_` subpackages).
 
 ## Development
 
