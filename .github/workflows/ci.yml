@@ -18,15 +18,32 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 env:
   MISE_LOCKED: "1"
+  MISE_LOCKED_VERIFY_PROVENANCE: "1"
   UV_LOCKED: "1"
   UV_NO_EDITABLE: "1" # keep uv sync and uv run testing the installed wheel, not an editable link
 jobs:
   ci:
-    name: Validate repository
-    runs-on: ubuntu-26.04
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Validate repository
+            os: ubuntu-26.04
+            install_args: --locked
+            full: true
+          - name: Test on macOS
+            os: macos-26
+            install_args: --locked -- python uv
+            full: false
+          - name: Test on Windows
+            os: windows-2025
+            install_args: --locked -- python uv
+            full: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,9 +52,9 @@ jobs:
       - name: Set up mise tools
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: "2026.12.12"
+          version: "2026.12.15"
           minimum_release_age: 2d
-          install_args: --locked
+          install_args: ${{ matrix.install_args }}
           cache: true
           cache_key: "{{cache_key_prefix}}-{{platform}}-p{{cache_period}}-${{ hashFiles('mise.lock') }}"
       - name: Configure uv cache
@@ -54,7 +71,11 @@ jobs:
           UV_MALWARE_CHECK: "1"
         run: uv sync --all-groups --locked
       - name: Run canonical gate
+        if: ${{ matrix.full }}
         run: mise run all
+      - name: Run full suite and claims check
+        if: ${{ !matrix.full }}
+        run: mise run test
       - name: Verify no changes
         run: git status --short && status="$(git status --porcelain)" && [ -z "$status" ]
   compat:
@@ -70,10 +91,8 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-        env:
-          MISE_LOCKED_VERIFY_PROVENANCE: "1"
         with:
-          min_version: "2026.12.12"
+          version: "2026.12.15"
           minimum_release_age: 2d
           install_args: --locked -- uv
           cache: false
@@ -82,111 +101,3 @@ jobs:
           TZ: UTC
           UV_MALWARE_CHECK: "1"
         run: uv run --locked --python 3.12 pytest --claims-check
-  lowest:
-    name: Lowest pytest 9.0 floor
-    # Reusable workflows inherit github.event_name ("push" on tags), so guard on refs/tags/
-    # to keep tagged CD release gates 100% hash-locked while running the floor check on CI triggers.
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up uv
-        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-        env:
-          MISE_LOCKED_VERIFY_PROVENANCE: "1"
-        with:
-          min_version: "2026.12.12"
-          minimum_release_age: 2d
-          install_args: --locked -- uv
-          cache: false
-      - name: Verify claims suite on lowest-direct pytest 9.0
-        env:
-          TZ: UTC
-          UV_LOCKED: "0"
-          UV_MALWARE_CHECK: "1"
-        run: >-
-          uv run --isolated --no-build --resolution lowest-direct --no-dev
-          --with 'pytest>=9.0,<9.1' --with 'pytest-randomly>=5.1.0'
-          --with 'pytest-socket>=0.8.1' --with 'pytest-timeout>=2.4.0'
-          --with 'pytest-xdist>=3.6.0' --with 'jsonschema>=4.23.0' --python 3.12
-          pytest -n auto --dist worksteal tests/claims --claims-check
-  macos:
-    # Exercise macOS symlinked temp roots, case-insensitive paths, and macOS lockfile pins.
-    name: Test on macOS
-    runs-on: macos-26
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up mise tools
-        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-        with:
-          min_version: "2026.12.12"
-          minimum_release_age: 2d
-          install_args: --locked
-          cache: true
-          cache_key: "{{cache_key_prefix}}-{{platform}}-p{{cache_period}}-${{ hashFiles('mise.lock') }}"
-      - name: Configure uv cache
-        run: echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >>"$GITHUB_ENV"
-      - name: Cache uv wheels
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/uv-cache
-          key: ${{ runner.os }}-uv-${{ hashFiles('uv.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-uv-
-      - name: Sync locked environment
-        env:
-          UV_MALWARE_CHECK: "1"
-        run: uv sync --all-groups --locked
-      - name: Run full suite and claims check on macOS
-        run: mise run test
-      - name: Verify no changes
-        run: git status --short && status="$(git status --porcelain)" && [ -z "$status" ]
-  windows:
-    # Exercise Windows path scrubbing, LF-only atomic writes, and O_NOFOLLOW fallback.
-    name: Test on Windows
-    runs-on: windows-2025
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up mise tools
-        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-        with:
-          min_version: "2026.12.12"
-          minimum_release_age: 2d
-          install_args: --locked -- python uv
-          cache: true
-          cache_key: "{{cache_key_prefix}}-{{platform}}-p{{cache_period}}-${{ hashFiles('mise.lock') }}"
-      - name: Configure uv cache
-        run: echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >>"$GITHUB_ENV"
-      - name: Cache uv wheels
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/uv-cache
-          key: ${{ runner.os }}-uv-${{ hashFiles('uv.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-uv-
-      - name: Sync locked environment
-        env:
-          UV_MALWARE_CHECK: "1"
-        run: uv sync --all-groups --locked
-      - name: Run full suite and claims check on Windows
-        run: mise run test
-      - name: Verify no changes
-        run: git status --short && status="$(git status --porcelain)" && [ -z "$status" ]

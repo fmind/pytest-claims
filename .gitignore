@@ -2,7 +2,8 @@
 
 .cache/
 .coverage*
-.env*
+.env
+.env.*
 !.env.example
 fnox.local.toml
 .hypothesis/
