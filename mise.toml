@@ -9,6 +9,7 @@ lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64", "windows-x64"]
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
+minimum_release_age_excludes = ["github:fmind/theme"]
 task.quiet = true
 task.run_auto_install = false
 
@@ -25,6 +26,7 @@ uv = "uv run --locked"
 arbitre = "latest"
 betterleaks = "latest"
 dprint = "latest"
+"github:fmind/theme" = "latest"
 lefthook = "latest"
 # Held: 0.25.0 lacks macos-arm64 release assets.
 lychee = "0.24"
@@ -58,6 +60,7 @@ run = [
   "mise tasks validate",
   "lefthook validate",
   "dprint check",
+  "theme check --file themes/vhs/fmind.tape=docs/assets/theme.tape --audit docs/assets/banner.svg",
   "typos",
   "lychee --offline .",
   "arbitre",
@@ -88,6 +91,7 @@ run = [
 [tasks.format]
 description = "Format Python sources, docs, and config files"
 run = [
+  "theme sync --file themes/vhs/fmind.tape=docs/assets/theme.tape",
   "{{vars.uv}} ruff check --select=I --fix-only",
   "{{vars.uv}} ruff format",
   "dprint fmt --allow-no-files",
