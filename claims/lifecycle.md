@@ -1,6 +1,6 @@
 # Lifecycle
 
-Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.
+Spec-first lifecycle transitions, always-on guards, and built-in subtests integration.
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
@@ -12,8 +12,19 @@ Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | [implemented] | [LIFE-ALWAYSON](#life-alwayson-plain-pytest-enforces-lifecycle-marks-and-rejects-misplaced-or-undecorated-claims-and-standalone-modifier-flags) | Plain `pytest` enforces lifecycle marks and rejects misplaced or undecorated claims and standalone modifier flags | [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) |
 | [implemented] | [LIFE-STATES](#life-states-skipped-claims-assertion-failures-teardown-crashes-and-per-parameter-todo-overrides-fold-deterministically)          | Skipped claims, assertion failures, teardown crashes, and per-parameter todo overrides fold deterministically     | [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) |
-| [implemented] | [LIFE-SUBTESTS](#life-subtests-pytest-9-built-in-subtests-marks-failing-subtests-broken-on-active-claims-and-green-todo-on-planned-claims)      | Pytest 9 built-in `subtests` marks failing subtests broken on active claims and green todo on planned claims      | [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) |
+| [implemented] | [LIFE-SUBTESTS](#life-subtests-built-in-subtests-mark-failing-subtests-broken-on-active-claims-and-green-todo-on-planned-claims)                | Built-in subtests mark failing subtests broken on active claims and green todo on planned claims                  | [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) |
 | [implemented] | [LIFE-TODO](#life-todo-planned-todo-claims-stay-green-while-unimplemented-and-fail-once-assertions-pass)                                        | Planned `todo` claims stay green while unimplemented and fail once assertions pass                                | [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) |
+
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Lifecycle Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  LIFE_STATES["LIFE-STATES"]
+  LIFE_TODO["LIFE-TODO"]
+  LIFE_TODO --> LIFE_STATES
+```
 
 ## LIFE-ALWAYSON: Plain `pytest` enforces lifecycle marks and rejects misplaced or undecorated claims and standalone modifier flags
 
@@ -42,7 +53,7 @@ Records:
 
 Status: [implemented] | Source: [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) | Tags: `lifecycle`
 
-## LIFE-SUBTESTS: Pytest 9 built-in `subtests` marks failing subtests broken on active claims and green todo on planned claims
+## LIFE-SUBTESTS: Built-in subtests mark failing subtests broken on active claims and green todo on planned claims
 
 Steps:
 
@@ -55,7 +66,7 @@ Records:
 - `subtests_todo`: `todo`
 - `subtests_failed`: `broken`
 
-Status: [implemented] | Source: [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) | Tags: `lifecycle` `pytest9`
+Status: [implemented] | Source: [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) | Tags: `lifecycle` `subtests`
 
 ## LIFE-TODO: Planned `todo` claims stay green while unimplemented and fail once assertions pass
 
@@ -71,4 +82,4 @@ Records:
 - `initial_status`: `todo`
 - `stale_todo_status`: `broken`
 
-Status: [implemented] | Source: [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) | Tags: `lifecycle`
+Status: [implemented] | Source: [`tests/claims/test_lifecycle.py`](../tests/claims/test_lifecycle.py) | Requires: [LIFE-STATES](#life-states-skipped-claims-assertion-failures-teardown-crashes-and-per-parameter-todo-overrides-fold-deterministically) | Tags: `lifecycle`

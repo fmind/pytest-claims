@@ -1,0 +1,566 @@
+{
+  "groups": [
+    {
+      "boundaries": [
+        {
+          "kind": "inbound",
+          "name": "pytest CLI",
+          "peer": "Developer / CI",
+          "provenance": [
+            {
+              "claim_id": "ARCH-CONTEXT",
+              "module_slug": "architecture",
+              "source": {
+                "path": "tests/claims/test_architecture.py"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "verifies committed specs with --claims-check"
+            },
+            {
+              "kind": "accept",
+              "label": "writes deterministic specs with --claims"
+            },
+            {
+              "kind": "reject",
+              "label": "rejects mutually exclusive CLI flags"
+            }
+          ],
+          "transport": "CLI flags"
+        },
+        {
+          "kind": "store",
+          "name": "Living Specs",
+          "peer": "Repository Filesystem",
+          "provenance": [
+            {
+              "claim_id": "ARCH-CONTEXT",
+              "module_slug": "architecture",
+              "source": {
+                "path": "tests/claims/test_architecture.py"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "writes confined Markdown and JSON reports under claims/"
+            }
+          ],
+          "transport": "Markdown / JSON"
+        }
+      ],
+      "kinds": [
+        "boundaries",
+        "packages"
+      ],
+      "packages": [
+        {
+          "direct_edges": [
+            {
+              "from": "pytest_claims",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims",
+              "to": "pytest_claims._storage"
+            },
+            {
+              "from": "pytest_claims",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims._render",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims._render",
+              "to": "pytest_claims._sanitize"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._render"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._sanitize"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._storage"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims._sanitize",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims._storage",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims._storage",
+              "to": "pytest_claims._sanitize"
+            },
+            {
+              "from": "pytest_claims._views",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims._views",
+              "to": "pytest_claims._sanitize"
+            },
+            {
+              "from": "pytest_claims.httpseq",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims.packages",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims.packages",
+              "to": "pytest_claims._storage"
+            },
+            {
+              "from": "pytest_claims.packages",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims.plugin",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims.plugin",
+              "to": "pytest_claims._runtime"
+            },
+            {
+              "from": "pytest_claims.plugin",
+              "to": "pytest_claims._storage"
+            }
+          ],
+          "external_deps": [
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest"
+            },
+            {
+              "from": "pytest_claims._views",
+              "to": "pytest"
+            },
+            {
+              "from": "pytest_claims.plugin",
+              "to": "pytest"
+            }
+          ],
+          "packages": [
+            {
+              "description": "Pytest11 entry point with always-on lifecycle guards and lazy reporting registration.",
+              "layer": 4,
+              "layer_name": "Plugin Entrypoint",
+              "path": "pytest_claims.plugin"
+            },
+            {
+              "description": "Turn pytest black-box acceptance tests into deterministic living specifications, grounded Mermaid diagrams, and JSON reports.",
+              "layer": 3,
+              "layer_name": "SDK, Adapters & Runtime",
+              "path": "pytest_claims"
+            },
+            {
+              "description": "Worker collection, fixture guards, xdist aggregation, and session reporting.",
+              "layer": 3,
+              "layer_name": "SDK, Adapters & Runtime",
+              "path": "pytest_claims._runtime"
+            },
+            {
+              "description": "Stdlib-only HTTP adapters (WSGI, ASGI, and urllib) composing on `SequenceRecorder.call()`.",
+              "layer": 3,
+              "layer_name": "SDK, Adapters & Runtime",
+              "path": "pytest_claims.httpseq"
+            },
+            {
+              "description": "Stdlib-only Python package dependency DAG, layer, and import policy verification.",
+              "layer": 3,
+              "layer_name": "SDK, Adapters & Runtime",
+              "path": "pytest_claims.packages"
+            },
+            {
+              "description": "Deterministic Markdown, Mermaid, requirement, and JSON report renderers.",
+              "layer": 2,
+              "layer_name": "Core Engines",
+              "path": "pytest_claims._render"
+            },
+            {
+              "description": "Confined filesystem writes, manifest ownership pruning, and semantic diffing.",
+              "layer": 2,
+              "layer_name": "Core Engines",
+              "path": "pytest_claims._storage"
+            },
+            {
+              "description": "Public claim decorator, composable rules, ER entities, boundaries, states, and sequences.",
+              "layer": 2,
+              "layer_name": "Core Engines",
+              "path": "pytest_claims._views"
+            },
+            {
+              "description": "Worker-side secret redaction, path scrubbing, Unicode stripping, and value sanitization.",
+              "layer": 1,
+              "layer_name": "Sanitization",
+              "path": "pytest_claims._sanitize"
+            },
+            {
+              "description": "Frozen data models, wire envelopes, and semantic diagram merging.",
+              "layer": 0,
+              "layer_name": "Data Model",
+              "path": "pytest_claims._model"
+            }
+          ],
+          "policies": [
+            "forbid pytest_claims -> pytest_claims.httpseq",
+            "forbid pytest_claims -> pytest_claims.packages",
+            "scoped external dependencies",
+            "strict acyclic layers"
+          ],
+          "provenance": [
+            {
+              "claim_id": "ARCH-LAYERS",
+              "module_slug": "architecture",
+              "source": {
+                "path": "tests/claims/test_architecture.py"
+              }
+            }
+          ],
+          "reduced_edges": [
+            {
+              "from": "pytest_claims",
+              "to": "pytest_claims._storage"
+            },
+            {
+              "from": "pytest_claims",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims._render",
+              "to": "pytest_claims._sanitize"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._render"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._storage"
+            },
+            {
+              "from": "pytest_claims._runtime",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims._sanitize",
+              "to": "pytest_claims._model"
+            },
+            {
+              "from": "pytest_claims._storage",
+              "to": "pytest_claims._sanitize"
+            },
+            {
+              "from": "pytest_claims._views",
+              "to": "pytest_claims._sanitize"
+            },
+            {
+              "from": "pytest_claims.httpseq",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims.packages",
+              "to": "pytest_claims._storage"
+            },
+            {
+              "from": "pytest_claims.packages",
+              "to": "pytest_claims._views"
+            },
+            {
+              "from": "pytest_claims.plugin",
+              "to": "pytest_claims._runtime"
+            }
+          ],
+          "title": "pytest-claims Package Layers"
+        }
+      ],
+      "slug": "architecture",
+      "system": "pytest-claims",
+      "title": "Architecture"
+    },
+    {
+      "entities": [
+        {
+          "attributes": [
+            {
+              "keys": [
+                "PK"
+              ],
+              "name": "slug",
+              "type": "string"
+            },
+            {
+              "keys": [
+                "UK"
+              ],
+              "name": "title",
+              "type": "string"
+            }
+          ],
+          "constraints": [
+            {
+              "fields": [
+                "slug"
+              ],
+              "key": "PK",
+              "kind": "reject",
+              "label": "rejects duplicate module slug"
+            },
+            {
+              "fields": [
+                "title"
+              ],
+              "key": "UK",
+              "kind": "reject",
+              "label": "rejects blank module title"
+            }
+          ],
+          "name": "ClaimModule",
+          "namespace": "test_views",
+          "provenance": [
+            {
+              "claim_id": "VIEW-ENTITIES",
+              "module_slug": "views",
+              "source": {
+                "path": "tests/claims/test_views.py"
+              }
+            }
+          ]
+        },
+        {
+          "attributes": [
+            {
+              "keys": [
+                "PK"
+              ],
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "keys": [
+                "FK"
+              ],
+              "name": "module_slug",
+              "type": "string"
+            },
+            {
+              "name": "title",
+              "type": "string"
+            }
+          ],
+          "constraints": [
+            {
+              "fields": [
+                "id"
+              ],
+              "key": "PK",
+              "kind": "reject",
+              "label": "rejects duplicate claim id"
+            },
+            {
+              "fields": [
+                "module_slug"
+              ],
+              "key": "FK",
+              "kind": "reject",
+              "label": "rejects claim referencing unknown module"
+            },
+            {
+              "fields": [
+                "title"
+              ],
+              "kind": "accept",
+              "label": "accepts non-empty title"
+            }
+          ],
+          "name": "ClaimSpec",
+          "namespace": "test_views",
+          "provenance": [
+            {
+              "claim_id": "VIEW-ENTITIES",
+              "module_slug": "views",
+              "source": {
+                "path": "tests/claims/test_views.py"
+              }
+            }
+          ],
+          "relationships": [
+            {
+              "foreign_key": true,
+              "from": "ClaimSpec",
+              "from_field": "module_slug",
+              "label": "belongs_to",
+              "target_field": "slug",
+              "to": "ClaimModule",
+              "to_namespace": "test_views"
+            }
+          ]
+        }
+      ],
+      "kinds": [
+        "entities",
+        "sequences",
+        "states"
+      ],
+      "sequences": [
+        {
+          "messages": [
+            {
+              "from": "CLI",
+              "kind": "call",
+              "label": "POST /reports/publish",
+              "to": "ClaimsAPI"
+            },
+            {
+              "from": "ClaimsAPI",
+              "kind": "return",
+              "label": "201 application/json",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "call",
+              "label": "POST /reports/private",
+              "status": "failed",
+              "to": "ClaimsAPI"
+            },
+            {
+              "from": "ClaimsAPI",
+              "kind": "return",
+              "label": "401 text/plain",
+              "status": "failed",
+              "to": "CLI"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "VIEW-SEQUENCE",
+              "module_slug": "views",
+              "source": {
+                "path": "tests/claims/test_views.py"
+              }
+            }
+          ],
+          "title": "Report Publish Flow"
+        }
+      ],
+      "slug": "views",
+      "states": [
+        {
+          "name": "ClaimLifecycle",
+          "provenance": [
+            {
+              "claim_id": "VIEW-STATES",
+              "module_slug": "views",
+              "source": {
+                "path": "tests/claims/test_views.py"
+              }
+            }
+          ],
+          "transitions": [
+            {
+              "from": "[*]",
+              "provenance": [
+                {
+                  "claim_id": "VIEW-STATES",
+                  "module_slug": "views",
+                  "source": {
+                    "path": "tests/claims/test_views.py"
+                  }
+                }
+              ],
+              "to": "todo",
+              "trigger": "declare todo"
+            },
+            {
+              "from": "broken",
+              "provenance": [
+                {
+                  "claim_id": "VIEW-STATES",
+                  "module_slug": "views",
+                  "source": {
+                    "path": "tests/claims/test_views.py"
+                  }
+                }
+              ],
+              "terminal": true,
+              "to": "[*]",
+              "trigger": "fail CI"
+            },
+            {
+              "from": "implemented",
+              "provenance": [
+                {
+                  "claim_id": "VIEW-STATES",
+                  "module_slug": "views",
+                  "source": {
+                    "path": "tests/claims/test_views.py"
+                  }
+                }
+              ],
+              "to": "broken",
+              "trigger": "regression detected"
+            },
+            {
+              "from": "implemented",
+              "provenance": [
+                {
+                  "claim_id": "VIEW-STATES",
+                  "module_slug": "views",
+                  "source": {
+                    "path": "tests/claims/test_views.py"
+                  }
+                }
+              ],
+              "rejected": true,
+              "to": "implemented",
+              "trigger": "revert to todo"
+            },
+            {
+              "from": "todo",
+              "provenance": [
+                {
+                  "claim_id": "VIEW-STATES",
+                  "module_slug": "views",
+                  "source": {
+                    "path": "tests/claims/test_views.py"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "assertions pass"
+            }
+          ],
+          "unreached_states": [
+            "skipped"
+          ]
+        }
+      ],
+      "title": "Views"
+    }
+  ],
+  "schema_version": 4
+}

@@ -1,13 +1,51 @@
 {
   "counts": {
     "broken": 0,
-    "implemented": 14,
+    "implemented": 22,
     "skipped": 0,
     "todo": 0,
-    "total": 14
+    "total": 22
   },
+  "diagrams": [
+    {
+      "claims": 2,
+      "kinds": [
+        "boundaries",
+        "packages"
+      ],
+      "markdown": "diagrams/architecture.md",
+      "slug": "architecture",
+      "title": "Architecture"
+    },
+    {
+      "claims": 3,
+      "kinds": [
+        "entities",
+        "sequences",
+        "states"
+      ],
+      "markdown": "diagrams/views.md",
+      "slug": "views",
+      "title": "Views"
+    }
+  ],
+  "diagrams_json": "json/diagrams.json",
   "markdown": true,
   "modules": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/architecture.json",
+      "markdown": "architecture.md",
+      "slug": "architecture",
+      "summary": "Verified layered package architecture and system boundaries of `pytest-claims`.",
+      "title": "Architecture"
+    },
     {
       "counts": {
         "broken": 0,
@@ -19,7 +57,7 @@
       "json": "json/lifecycle.json",
       "markdown": "lifecycle.md",
       "slug": "lifecycle",
-      "summary": "Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.",
+      "summary": "Spec-first lifecycle transitions, always-on guards, and built-in subtests integration.",
       "title": "Lifecycle"
     },
     {
@@ -39,10 +77,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 5,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 5
+        "total": 7
       },
       "json": "json/reporting.json",
       "markdown": "reporting.md",
@@ -63,11 +101,7 @@
       "slug": "security",
       "summary": "Repository confinement, tampered index rejection, Markdown safety, and partial-run guards.",
       "title": "Security"
-    }
-  ],
-  "open_items": [],
-  "schema_version": 2,
-  "tags": [
+    },
     {
       "counts": {
         "broken": 0,
@@ -75,6 +109,35 @@
         "skipped": 0,
         "todo": 0,
         "total": 4
+      },
+      "json": "json/views.json",
+      "markdown": "views.md",
+      "slug": "views",
+      "summary": "Grounded execution views for entities, state machines, HTTP sequences, and fail-closed diagram compilation.",
+      "title": "Views"
+    }
+  ],
+  "open_items": [],
+  "requirements_markdown": "diagrams/requirements.md",
+  "schema_version": 4,
+  "tags": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "architecture"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 5,
+        "skipped": 0,
+        "todo": 0,
+        "total": 5
       },
       "tag": "cli"
     },
@@ -97,6 +160,16 @@
         "total": 1
       },
       "tag": "determinism"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 7,
+        "skipped": 0,
+        "todo": 0,
+        "total": 7
+      },
+      "tag": "diagrams"
     },
     {
       "counts": {
@@ -131,30 +204,20 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 1,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 1
-      },
-      "tag": "pytest9"
-    },
-    {
-      "counts": {
-        "broken": 0,
-        "implemented": 5,
-        "skipped": 0,
-        "todo": 0,
-        "total": 5
+        "total": 7
       },
       "tag": "reporting"
     },
     {
       "counts": {
         "broken": 0,
-        "implemented": 5,
+        "implemented": 6,
         "skipped": 0,
         "todo": 0,
-        "total": 5
+        "total": 6
       },
       "tag": "security"
     },
@@ -167,6 +230,26 @@
         "total": 2
       },
       "tag": "storage"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "subtests"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 4,
+        "skipped": 0,
+        "todo": 0,
+        "total": 4
+      },
+      "tag": "views"
     }
   ]
 }

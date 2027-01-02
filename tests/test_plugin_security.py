@@ -228,7 +228,7 @@ def test_error_scrubs_masked_secret() -> None:
         "claims/json/index.json",
         json.dumps(
             {
-                "schema_version": 2,
+                "schema_version": 4,
                 "markdown": True,
                 "modules": [{"slug": "../keep_me", "markdown": "../keep_me.txt", "json": "../keep_me.json"}],
             }
@@ -731,7 +731,7 @@ def test_testpaths_subdirectory_invocation_is_not_partial(pytester: pytest.Pytes
     from types import SimpleNamespace
     from typing import Any, cast
 
-    from pytest_claims.targets import is_target_covering_claims_root
+    from pytest_claims._runtime.targets import is_target_covering_claims_root
 
     claims_root = (pytester.path / "tests" / "claims").resolve()
     subdir = pytester.path / "sub"
@@ -752,7 +752,7 @@ def test_testpaths_subdirectory_invocation_is_not_partial(pytester: pytest.Pytes
     )
     assert is_target_covering_claims_root(cast(Any, args_config), claims_root) is False
 
-    from pytest_claims.targets import collect_report_under_claims_root
+    from pytest_claims._runtime.targets import collect_report_under_claims_root
 
     ancestor_report = SimpleNamespace(fspath=pytester.path / "tests", nodeid="tests")
     assert collect_report_under_claims_root(cast(Any, ancestor_report), pytester.path.resolve(), claims_root) is True

@@ -77,7 +77,7 @@ def test_partial_runs_never_write_and_fail_check_mode(copy_fixture: CopyFixture,
     record(partial_write="skipped", partial_check="failed")
 
 
-@claim(id="SEC-MARKDOWN", tags=("security", "markdown"))
+@claim(id="SEC-MARKDOWN", tags=("security", "markdown"), requires=("PRIV-REDACT",))
 def test_markdown_escaping_preserves_plain_json_and_benign_brackets(
     write_project: WriteProject,
     run_pytest: RunPytest,

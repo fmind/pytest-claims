@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from tests.claims.conftest import CopyFixture, RunPytest, WriteProject
 
 
-@claim(id="RPT-PAIRED", tags=("reporting", "cli"))
+@claim(id="RPT-PAIRED", tags=("reporting", "cli"), requires=("LIFE-STATES", "PRIV-REDACT"))
 def test_paired_markdown_and_json_generation(copy_fixture: CopyFixture, run_pytest: RunPytest) -> None:
     """Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain unit tests.
 
@@ -35,7 +35,7 @@ def test_paired_markdown_and_json_generation(copy_fixture: CopyFixture, run_pyte
     rbac_md = (claims_dir / "rbac.md").read_text(encoding="utf-8")
     rbac_data = json.loads((claims_dir / "json" / "rbac.json").read_text(encoding="utf-8"))
 
-    assert index_data["schema_version"] == 2
+    assert index_data["schema_version"] == 4
     assert index_data["markdown"] is True
     assert [m["slug"] for m in index_data["modules"]] == ["rbac"]
     assert index_data["modules"][0]["json"] == "json/rbac.json"
@@ -72,7 +72,7 @@ def test_paired_markdown_and_json_generation(copy_fixture: CopyFixture, run_pyte
     record("Verified paired Markdown, JSON, and read-only drift detection", schema_version=index_data["schema_version"])
 
 
-@claim(id="RPT-CONFIG", tags=("reporting", "config"))
+@claim(id="RPT-CONFIG", tags=("reporting", "config"), requires=("RPT-PAIRED",))
 def test_pyproject_configuration_and_source_lines(write_project: WriteProject, run_pytest: RunPytest) -> None:
     """Custom `claims_root`, `claims_dir`, and opt-in `claims_source_lines` configure layouts in `pyproject.toml`.
 
@@ -111,7 +111,7 @@ def test_pyproject_configuration_and_source_lines(write_project: WriteProject, r
     record(claims_root="tests/specs", claims_dir="docs/claims", source_lines=True)
 
 
-@claim(id="RPT-PREVIEW", tags=("reporting", "cli"))
+@claim(id="RPT-PREVIEW", tags=("reporting", "cli"), requires=("RPT-PAIRED",))
 def test_marker_selection_preview_and_markdown_toggle(write_project: WriteProject, run_pytest: RunPytest) -> None:
     """`pytest -m claims`, `--claims-preview`, `--claims-preview-json`, and `claims_markdown` streamline local and CI workflows."""
     project = write_project(
@@ -137,7 +137,7 @@ def test_marker_selection_preview_and_markdown_toggle(write_project: WriteProjec
         json_preview = run_pytest(project, "-m", "claims", "--claims-preview-json")
         assert json_preview.returncode == 0, json_preview.stdout + json_preview.stderr
         assert "--- preview: json/demo.json ---" in json_preview.stdout
-        assert '"schema_version": 2' in json_preview.stdout
+        assert '"schema_version": 4' in json_preview.stdout
         assert not (project / "claims").exists()
 
     with step("Emit JSON-only output when claims_markdown is false while preserving ownership manifest"):
@@ -151,7 +151,7 @@ def test_marker_selection_preview_and_markdown_toggle(write_project: WriteProjec
     record(marker="claims", preview_writes=0, preview_formats=["markdown", "json"], markdown=False)
 
 
-@claim(id="RPT-PRUNE", tags=("reporting", "storage"))
+@claim(id="RPT-PRUNE", tags=("reporting", "storage"), requires=("RPT-PAIRED", "SEC-CONFINE"))
 def test_stale_module_pruning_preserves_unowned_files(write_project: WriteProject, run_pytest: RunPytest) -> None:
     """Regenerating reports prunes removed modules while leaving hand-written files untouched."""
     project = write_project(
@@ -193,7 +193,7 @@ class TestDeterminism:
     Verify byte-identical output across execution orders and xdist workers.
     """
 
-    @claim(id="RPT-DETERM", tags=("reporting", "determinism"))
+    @claim(id="RPT-DETERM", tags=("reporting", "determinism"), requires=("RPT-PAIRED",))
     def test_deterministic_outputs(self, copy_fixture: CopyFixture, run_pytest: RunPytest) -> None:
         """Generated Markdown and JSON files are byte-identical across random seeds and sequential vs parallel xdist runs."""
         project = copy_fixture("determinism")
@@ -215,3 +215,82 @@ class TestDeterminism:
             assert snap_par == snap_seq_a
 
         record(seeds_compared=3, workers_compared=[0, 2])
+
+
+@claim(id="RPT-REQUIRES", tags=("reporting", "diagrams"), requires=("LIFE-STATES", "RPT-PAIRED"))
+def test_requires_dag_and_requirements_diagrams(write_project: WriteProject, run_pytest: RunPytest) -> None:
+    """`@claim(requires=...)` validates acyclic prerequisites and emits `diagrams/requirements.md` and module zoom diagrams."""
+    project = write_project(
+        "requires_dag",
+        {
+            "tests/claims/test_core.py": (
+                '"""Core"""\n\nfrom pytest_claims import claim\n\n'
+                '@claim(id="CORE-1")\ndef test_core() -> None:\n    """Core contract."""\n    assert True\n'
+            ),
+            "tests/claims/test_api.py": (
+                '"""API"""\n\nfrom pytest_claims import claim\n\n'
+                '@claim(id="API-1", requires=("CORE-1",))\ndef test_api() -> None:\n'
+                '    """API builds on Core."""\n    assert True\n'
+            ),
+        },
+    )
+
+    with step("Generate claims and verify requirements.md and per-module Dependencies diagram"):
+        gen = run_pytest(project, "tests/claims", "--claims")
+        assert gen.returncode == 0, gen.stdout + gen.stderr
+        req_md = (project / "claims" / "diagrams" / "requirements.md").read_text(encoding="utf-8")
+        api_md = (project / "claims" / "api.md").read_text(encoding="utf-8")
+        assert 'api -->|"1"| core' in req_md
+        assert "## Dependencies" in api_md
+
+    record(diagrams=["diagrams/requirements.md", "api.md#dependencies"])
+
+
+@claim(id="RPT-DIFF", tags=("reporting", "cli"), requires=("RPT-PAIRED",))
+def test_semantic_diff_reports_intent_deltas_offline(write_project: WriteProject, run_pytest: RunPytest) -> None:
+    """`--claims-diff` and `--claims-diff-json` report added, removed, and status-changed claims without writing."""
+    project = write_project(
+        "semantic_diff",
+        {
+            "tests/claims/test_feat.py": (
+                '"""Feature"""\n\nfrom pytest_claims import claim\n\n'
+                '@claim(id="FEAT-1")\ndef test_one() -> None:\n    """First capability."""\n    assert True\n\n'
+                '@claim(id="FEAT-2")\ndef test_two() -> None:\n    """Second capability."""\n    assert True\n'
+            ),
+        },
+    )
+
+    with step("Generate baseline claims and confirm clean --claims-diff"):
+        gen = run_pytest(project, "tests/claims", "--claims")
+        assert gen.returncode == 0, gen.stdout + gen.stderr
+        before = snapshot_tree(project / "claims")
+        clean = run_pytest(project, "tests/claims", "--claims-diff")
+        assert clean.returncode == 0, clean.stdout + clean.stderr
+        assert "No semantic claim changes." in clean.stdout
+
+    with step("Verify added, removed, and status-changed claims across text and JSON diffs without modifying disk"):
+        (project / "tests" / "claims" / "test_feat.py").write_text(
+            '"""Feature"""\n\nfrom pytest_claims import claim\n\n'
+            '@claim(id="FEAT-1", status="todo", reason="Reopened")\ndef test_one() -> None:\n'
+            '    """First capability."""\n    raise AssertionError("reopened")\n\n'
+            '@claim(id="FEAT-3")\ndef test_three() -> None:\n    """Third capability."""\n    assert True\n',
+            encoding="utf-8",
+        )
+        delta_txt = run_pytest(project, "tests/claims", "--claims-diff")
+        assert delta_txt.returncode == 0, delta_txt.stdout + delta_txt.stderr
+        assert "+ [implemented] feat/FEAT-3: Third capability" in delta_txt.stdout
+        assert "- [implemented] feat/FEAT-2: Second capability" in delta_txt.stdout
+        assert "~ [implemented -> todo] feat/FEAT-1: First capability" in delta_txt.stdout
+
+        delta_json = run_pytest(project, "tests/claims", "--claims-diff-json")
+        assert delta_json.returncode == 0, delta_json.stdout + delta_json.stderr
+        json_start = delta_json.stdout.index("{")
+        payload = json.loads(delta_json.stdout[json_start : delta_json.stdout.rindex("}") + 1])
+        assert [c["id"] for c in payload["claims_added"]] == ["FEAT-3"]
+        assert [c["id"] for c in payload["claims_removed"]] == ["FEAT-2"]
+        assert [(c["id"], c["from_status"], c["status"]) for c in payload["claims_status_changed"]] == [
+            ("FEAT-1", "implemented", "todo")
+        ]
+        assert snapshot_tree(project / "claims") == before
+
+    record(diff_modes=["text", "json"])

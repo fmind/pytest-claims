@@ -1,6 +1,6 @@
 """Lifecycle
 
-Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.
+Spec-first lifecycle transitions, always-on guards, and built-in subtests integration.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from tests.claims.conftest import CopyFixture, RunPytest, WriteProject
 
 
-@claim(id="LIFE-TODO", tags=("lifecycle",))
+@claim(id="LIFE-TODO", tags=("lifecycle",), requires=("LIFE-STATES",))
 def test_todo_lifecycle(copy_fixture: CopyFixture, run_pytest: RunPytest) -> None:
     """Planned `todo` claims stay green while unimplemented and fail once assertions pass.
 
@@ -88,7 +88,7 @@ def test_skipped_broken_teardown_and_per_case_todo(write_project: WriteProject, 
         assert by_id["ST-TD"]["status"] == "broken"
         assert by_id["ST-PARAM"]["status"] == "todo"
         open_ids = [item["id"] for item in index_data["open_items"]]
-        assert open_ids == ["ST-FAIL", "ST-TD", "ST-PARAM"]
+        assert open_ids == ["ST-FAIL", "ST-TD", "ST-PARAM", "ST-SKIP"]
 
     record(verified_states=["skipped", "broken", "todo"])
 
@@ -135,9 +135,9 @@ def test_always_on_guards_without_claims_flag(write_project: WriteProject, run_p
     record(strict_markers=True, undecorated_rejected=True, misplaced_rejected=True)
 
 
-@claim(id="LIFE-SUBTESTS", tags=("lifecycle", "pytest9"))
-def test_pytest9_subtests_lifecycle(write_project: WriteProject, run_pytest: RunPytest) -> None:
-    """Pytest 9 built-in `subtests` marks failing subtests broken on active claims and green todo on planned claims."""
+@claim(id="LIFE-SUBTESTS", tags=("lifecycle", "subtests"))
+def test_builtin_subtests_lifecycle(write_project: WriteProject, run_pytest: RunPytest) -> None:
+    """Built-in subtests mark failing subtests broken on active claims and green todo on planned claims."""
     green_project = write_project(
         "subtests_green",
         {

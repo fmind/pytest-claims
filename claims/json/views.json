@@ -1,0 +1,199 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified reflected ER entities and PK/UK/FK constraints"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: rejects duplicate module slug"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: rejects blank module title"
+                }
+              ],
+              "status": "passed",
+              "title": "entity: ClaimModule"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: rejects duplicate claim id"
+                },
+                {
+                  "status": "passed",
+                  "title": "accept: accepts non-empty title"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: rejects claim referencing unknown module"
+                }
+              ],
+              "status": "passed",
+              "title": "entity: ClaimSpec"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-ENTITIES",
+      "id_explicit": true,
+      "qualname": "test_entity_reflection_and_relationships",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_views.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "diagrams",
+        "views"
+      ],
+      "title": "`Entity.verify()` reflects Python type hints, stamps verified PK/UK/FK keys, and compiles ER diagrams"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified fail-closed exclusion of todo and skipped claims from published diagrams"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run --claims with mixed implemented, todo, and skipped claims"
+            },
+            {
+              "status": "passed",
+              "title": "Confirm diagrams.json and claims/diagrams/ contain only the passing implemented group"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-GROUNDING",
+      "id_explicit": true,
+      "qualname": "test_grounded_exclusion_of_non_implemented_claims",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_views.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "diagrams",
+        "security",
+        "views"
+      ],
+      "title": "Only passing `implemented` claims publish diagram facts into `claims/json/diagrams.json` and `claims/diagrams/`"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified WSGI sequence recording and authorization, query, and cookie redaction"
+            }
+          ],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-SEQUENCE",
+      "id_explicit": true,
+      "qualname": "test_httpseq_wsgi_recording_and_redaction",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_views.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "diagrams",
+        "views"
+      ],
+      "title": "`sequence()` and `httpseq.wrap_wsgi()` record live HTTP flows while redacting sensitive headers"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified live state machine transitions, rejected guard, and unreached declared state surfacing"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "state start to `todo` (declare todo)"
+            },
+            {
+              "status": "passed",
+              "title": "state `todo` to `implemented` (assertions pass)"
+            },
+            {
+              "status": "passed",
+              "title": "state reject revert to todo in `implemented`"
+            },
+            {
+              "status": "passed",
+              "title": "state `implemented` to `broken` (regression detected)"
+            },
+            {
+              "status": "passed",
+              "title": "state end `broken` (fail CI)"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-STATES",
+      "id_explicit": true,
+      "qualname": "test_state_machine_closure_and_rejections",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_views.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "diagrams",
+        "views"
+      ],
+      "title": "`StateMachine.observe()` verifies live transitions, rejected guards, terminal exits, and unreached states"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 4,
+    "skipped": 0,
+    "todo": 0,
+    "total": 4
+  },
+  "description": "Grounded execution views for entities, state machines, HTTP sequences, and fail-closed diagram compilation.",
+  "schema_version": 4,
+  "slug": "views",
+  "title": "Views"
+}

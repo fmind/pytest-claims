@@ -1,21 +1,35 @@
 # Claims Context
 
-Hand-written global context for `pytest-claims`, untouched by `--claims` pruning because the `context` slug is reserved alongside `index` and `readme`. Per-claim contracts live in [claims/README.md](README.md) and each module file.
+pytest-claims turns ordinary pytest black-box acceptance tests into deterministic Markdown specifications, grounded Mermaid diagrams, and JSON reports.
 
-## Boundaries & Data Flow
+Code holds details and `claims/` holds high-level intent, so start with [claims/README.md](README.md) to browse verified behavior and open work.
 
-1. **Authoring (`tests/claims/`)**: Plain Python tests decorated with `@claim` and structured via PEP 257 docstrings own the behavioral specification.
-2. **Worker sanitization**: Each worker eagerly masks secrets, scrubs local paths, and strips hostile Unicode before emitting `TestReport.user_properties`.
-3. **Controller rendering and storage**: The controller aggregates results across workers, neutralizes active Markdown and HTML at render time while keeping JSON plain, and atomically writes `claims/*.md` and `claims/json/*.json` inside the repository root.
+## Architectural Rationale
 
-## Agreed Assumptions & Non-Goals
+- **Zero extra runtime deps**: Require only Python and pytest at runtime, keeping optional stdlib adapters decoupled from the root package and shipping PEP 561 type metadata.
+- **Tests own the spec**: Plain Python tests under `tests/claims/` with PEP 257 docstrings keep specifications coupled to real execution.
+- **Worker-side sanitization**: Each worker eagerly masks secrets, scrubs local paths, and strips hostile Unicode before results leave the worker.
+- **Confined controller storage**: The controller aggregates worker results, neutralizes active Markdown and HTML at render time while keeping JSON plain, and writes atomically inside the repo root without following symlinks.
+- **Grounded execution views**: Composable rules, domain views, and optional stdlib adapters compile Mermaid diagrams strictly from passing implemented claims.
+- **Git-first determinism and strict todo promotion**: Omitting volatile metadata keeps diffs clean, and failing unexpectedly passing todo specs stops stale markers from rotting.
 
-- **Zero runtime bloat**: Require only `pytest>=9.0` and Python `>=3.12`, with strict PEP 561 typing (`py.typed`) and zero runtime dependencies.
-- **Deterministic Git diffs**: Emit byte-identical output across random test orders and xdist runs by excluding timestamps, durations, and arbitrary `repr()` strings.
-- **Non-goals**: Do not add browser screenshots, video capture, timing histograms, or trend dashboards (use Allure or Playwright trace viewer for rich media telemetry).
+## Agreed Assumptions
 
-## Durable Cross-Claim Decisions
+- **Public pytest hooks only**: Rely strictly on public pytest hooks and the supported Python and pytest baselines in [pyproject.toml](../pyproject.toml).
+- **Offline suites**: Claim tests run offline under `TZ=UTC` with scanner-safe synthetic fixtures and emit no timestamps or host paths.
+- **Ownership before pruning**: Validating `claims/json/index.json` protects hand-written files like `CONTEXT.md` from pruning on regeneration.
 
-- **Fail closed on placement and partial runs**: Reject `@claim` outside `--claims-root`, skip disk writes on filtered or errored `--claims` runs, and fail `--claims-check` on partial runs so committed specs cannot silently shrink.
-- **Validated ownership before pruning**: Read and validate `claims/json/index.json` without following symlinks before pruning stale reports so pre-existing hand-written files like this one stay untouched.
-- **Keep spec and code coupled**: Track planned features with strict `@claim(status="todo")` expected failures so specs turn red the moment an assertion passes.
+## Runtime & Safety Budgets
+
+| Surface           | Cap                                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Text lengths      | 400 chars single-line field, 4,000 chars claim summary, 4,096 chars capture                                               |
+| Case evidence     | 100 steps (max depth 8), 50 records per case, 100 cases per claim                                                         |
+| Records & secrets | 32 items per collection, nesting depth 6, 2,048 nodes, 1,024 secrets per case                                             |
+| Requirements      | 32 prerequisites per claim, 20 connected modules in overview graph, 32 nodes in module zoom                               |
+| Grounded views    | 16 boundaries/entities, 8 states/sequences, 4 packages per case; 32 rules/item, 64 transitions/case, 40 messages/sequence |
+| Storage & tables  | 1 MiB `claims/json/index.json` ceiling, 40 diff lines, 256 KiB padded Markdown table ceiling                              |
+
+## Non-Goals
+
+- No browser screenshots, video capture, timing histograms, or trend dashboards (use Allure or Playwright trace viewer for rich media telemetry).

@@ -80,6 +80,9 @@
       "id": "SEC-MARKDOWN",
       "id_explicit": true,
       "qualname": "test_markdown_escaping_preserves_plain_json_and_benign_brackets",
+      "requires": [
+        "PRIV-REDACT"
+      ],
       "section": null,
       "source": {
         "path": "tests/claims/test_security.py"
@@ -145,7 +148,7 @@
     "total": 3
   },
   "description": "Repository confinement, tampered index rejection, Markdown safety, and partial-run guards.",
-  "schema_version": 2,
+  "schema_version": 4,
   "slug": "security",
   "title": "Security"
 }

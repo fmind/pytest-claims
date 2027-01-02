@@ -63,7 +63,7 @@ def test_redaction_and_sanitization(copy_fixture: CopyFixture, run_pytest: RunPy
     record("Verified zero leaks and positive placeholders across Markdown, JSON, and JUnit", scrubbed_patterns=8)
 
 
-@claim(id="PRIV-TRANSIENT", tags=("privacy", "security"))
+@claim(id="PRIV-TRANSIENT", tags=("privacy", "security"), requires=("PRIV-REDACT",))
 def test_transient_secret_scrubbing_across_errors_params_and_caps(
     write_project: WriteProject,
     run_pytest: RunPytest,

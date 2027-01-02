@@ -14,6 +14,17 @@ Repository confinement, tampered index rejection, Markdown safety, and partial-r
 | [implemented] | [SEC-MARKDOWN](#sec-markdown-hostile-html-images-and-non-https-links-are-neutralized-in-markdown-while-json-and-dictstr-int-stay-clean)      | Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON and `dict[str, int]` stay clean   | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
 | [implemented] | [SEC-PARTIAL](#sec-partial-filtered-runs-skip-disk-writes-under---claims-and-fail-closed-under---claims-check)                               | Filtered runs skip disk writes under `--claims` and fail closed under `--claims-check`                             | [`tests/claims/test_security.py`](../tests/claims/test_security.py) |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Security Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  PRIV_REDACT["PRIV-REDACT (Privacy)"]
+  SEC_MARKDOWN["SEC-MARKDOWN"]
+  SEC_MARKDOWN --> PRIV_REDACT
+```
+
 ## SEC-CONFINE: Output directories stay inside the repository, refuse symlinks and unowned overwrites, and reject tampered indexes
 
 Steps:
@@ -41,7 +52,7 @@ Records:
 - `html_escaped`: `true`
 - `json_plain`: `true`
 
-Status: [implemented] | Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py) | Tags: `markdown` `security`
+Status: [implemented] | Source: [`tests/claims/test_security.py`](../tests/claims/test_security.py) | Requires: [PRIV-REDACT](privacy.md#priv-redact-secrets-local-filesystem-paths-html-comments-and-invisible-unicode-never-leak-into-reports-or-user_properties) | Tags: `markdown` `security`
 
 ## SEC-PARTIAL: Filtered runs skip disk writes under `--claims` and fail closed under `--claims-check`
 

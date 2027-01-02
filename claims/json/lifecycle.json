@@ -122,7 +122,7 @@
       "declared_status": "implemented",
       "id": "LIFE-SUBTESTS",
       "id_explicit": true,
-      "qualname": "test_pytest9_subtests_lifecycle",
+      "qualname": "test_builtin_subtests_lifecycle",
       "section": null,
       "source": {
         "path": "tests/claims/test_lifecycle.py"
@@ -131,9 +131,9 @@
       "summary": "",
       "tags": [
         "lifecycle",
-        "pytest9"
+        "subtests"
       ],
-      "title": "Pytest 9 built-in `subtests` marks failing subtests broken on active claims and green todo on planned claims"
+      "title": "Built-in subtests mark failing subtests broken on active claims and green todo on planned claims"
     },
     {
       "cases": [
@@ -167,6 +167,9 @@
       "id": "LIFE-TODO",
       "id_explicit": true,
       "qualname": "test_todo_lifecycle",
+      "requires": [
+        "LIFE-STATES"
+      ],
       "section": null,
       "source": {
         "path": "tests/claims/test_lifecycle.py"
@@ -186,8 +189,8 @@
     "todo": 0,
     "total": 4
   },
-  "description": "Spec-first lifecycle transitions, always-on guards, and pytest 9 integration.",
-  "schema_version": 2,
+  "description": "Spec-first lifecycle transitions, always-on guards, and built-in subtests integration.",
+  "schema_version": 4,
   "slug": "lifecycle",
   "title": "Lifecycle"
 }

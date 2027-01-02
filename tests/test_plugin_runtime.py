@@ -340,7 +340,7 @@ def test_group_beta() -> None:
 
 
 def test_xdist_testnodedown_uses_max_for_deselected_and_collection_skipped(tmp_path: Path) -> None:
-    from pytest_claims.reporter import ClaimsReporter, ReporterConfig
+    from pytest_claims._runtime.reporter import ClaimsReporter, ReporterConfig
 
     config = SimpleNamespace(rootpath=tmp_path, getini=lambda _name: False)
     reporter = ClaimsReporter(
@@ -461,11 +461,55 @@ def test_strict_ty_check_on_annotated_consumer_module(tmp_path: Path, checker: s
 Strict typing proof for the minimal 4-helper API.
 """
 
-from pytest_claims import MaskedValue, claim, masked, record, step
+from dataclasses import dataclass
+from typing import Any
+
+from pytest_claims import (
+    KEY_PK,
+    CallDone,
+    Entity,
+    MaskedValue,
+    StateMachine,
+    System,
+    accept,
+    claim,
+    key,
+    masked,
+    record,
+    reject,
+    sequence,
+    step,
+)
+from pytest_claims.httpseq import wrap_asgi, wrap_wsgi
+from pytest_claims.packages import EdgeRule, Layer, PackageSpec, analyze_packages
+
+
+@dataclass
+class _TypedItem:
+    id: str
 
 
 def _wrap_secret(raw: str) -> MaskedValue:
     return masked(raw)
+
+
+def _use_views() -> None:
+    System(name="Demo").inbound("HTTP", peer="Client").verify(accept("ok", lambda: None))
+    Entity(model=_TypedItem, fields=("id",)).verify(key(KEY_PK, reject("dup", lambda: None), "id"))
+    sm: StateMachine[str] = StateMachine(name="Flow", states=("a", "b"))
+    with sm.observe(lambda: "a") as obs:
+        obs.start("init", "a", lambda: None)
+    with sequence("Flow") as seq:
+        done: CallDone = seq.call("A", "B", "ping")
+        done()
+        done("pong")
+        wrap_wsgi(seq, "A", "B", lambda _e, _sr: [b"ok"])
+
+        async def _asgi_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            del scope, receive, send
+
+        wrap_asgi(seq, "A", "B", _asgi_app)
+    _ = (PackageSpec(layers=(Layer(0, ("demo",)),), forbid_imports=(EdgeRule("a", "b"),)), analyze_packages)
 
 
 @claim
@@ -586,8 +630,8 @@ def test_bad_tags() -> None:
 
 
 def test_hypothesis_secret_redaction_and_bounded_collector(pytester: pytest.Pytester, tmp_path: Path) -> None:
-    from pytest_claims.collector import MAX_SECRETS_PER_CASE, CallCollector
-    from pytest_claims.text import PathScrubber
+    from pytest_claims._runtime.collector import MAX_SECRETS_PER_CASE, CallCollector
+    from pytest_claims._sanitize.text import PathScrubber
 
     write_file(
         pytester.path,

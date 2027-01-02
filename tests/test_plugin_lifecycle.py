@@ -87,7 +87,10 @@ def test_ok() -> None:
     for bad_flag in ("--claims-dir=out", "--claims-root=tests/claims"):
         res = pytester.runpytest("tests/claims", bad_flag)
         assert res.ret == pytest.ExitCode.USAGE_ERROR
-        assert "requires --claims, --claims-check, --claims-preview, or --claims-preview-json" in res.stderr.str()
+        assert (
+            "requires --claims, --claims-check, --claims-diff, --claims-diff-json, --claims-preview, "
+            "or --claims-preview-json" in res.stderr.str()
+        )
     res_draft = pytester.runpytest("tests/claims", "--claims-draft")
     assert res_draft.ret == pytest.ExitCode.USAGE_ERROR
     assert "requires --claims or --claims-check" in res_draft.stderr.str()
@@ -807,7 +810,7 @@ def test_reporter_logreport_ignores_rerun_outcome(tmp_path) -> None:
     from types import SimpleNamespace
     from typing import Any, cast
 
-    from pytest_claims.reporter import ClaimsReporter, ReporterConfig
+    from pytest_claims._runtime.reporter import ClaimsReporter, ReporterConfig
 
     config = SimpleNamespace(rootpath=tmp_path, getini=lambda _name: False)
     reporter = ClaimsReporter(

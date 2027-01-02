@@ -75,6 +75,9 @@
       "id": "PRIV-TRANSIENT",
       "id_explicit": true,
       "qualname": "test_transient_secret_scrubbing_across_errors_params_and_caps",
+      "requires": [
+        "PRIV-REDACT"
+      ],
       "section": null,
       "source": {
         "path": "tests/claims/test_privacy.py"
@@ -96,7 +99,7 @@
     "total": 2
   },
   "description": "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
-  "schema_version": 2,
+  "schema_version": 4,
   "slug": "privacy",
   "title": "Privacy"
 }

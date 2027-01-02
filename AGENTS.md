@@ -1,40 +1,32 @@
 # AGENTS.md
 
-Minimal, strictly typed `pytest` plugin turning `@claim` tests under `tests/claims/` into deterministic Markdown and JSON living specifications.
+pytest-claims turns pytest black-box acceptance tests into deterministic living specifications, grounded Mermaid diagrams, and JSON reports.
 
-Generated reports under `claims/` are committed living specifications verified via `pytest --claims-check`, alongside hand-written global context in [claims/CONTEXT.md](claims/CONTEXT.md).
+Code holds details and `claims/` holds high-level intent, so read [claims/README.md](claims/README.md) and [claims/CONTEXT.md](claims/CONTEXT.md) before inspecting source code.
 
 ## Principles
 
-- **Tests own the spec**: Python tests under `tests/claims/` own the specification via `@claim` (registered as the `claims` marker for `pytest -m`) and PEP 257 docstrings.
-- **Zero extra runtime deps**: Require only Python `>=3.12` and `pytest>=9.0` at runtime, keeping `ty` checks clean with zero inline overrides.
-- **Deterministic diffs**: Omit timestamps, durations, and `snake_case` prose humanization so reports stay diff-friendly.
-- **Parallel and order parity**: Keep pytest 9 `subtests` and `pytest-xdist` controller aggregation deterministic, emitting `dprint`-clean, byte-identical output under `pytest-randomly`.
-- **Stable public formats**: Preserve status-free Markdown anchors, `claims_markdown` with always-emitted `json/index.json`, and opt-in `claims_source_lines`.
-- **Preserve hand-written context**: Keep `context` reserved alongside `index` and `readme`, auto-link regular `claims/CONTEXT.md`, and never prune unowned files.
-- **Strict placement and CLI guards**: Reject `@claim` outside `--claims-root`, undecorated tests under `claims_root`, and standalone modifier flags, enforcing `claims_forbid_fixtures` even on plain `pytest`.
-- **Worker-side redaction**: Scrub secrets, local paths, and hostile Unicode eagerly on workers before `TestReport.user_properties`.
-- **Safe Markdown, plain JSON**: Keep JSON plain while neutralizing active Markdown and HTML at render time, preserving balanced inline code spans in headings, steps, and notes.
-- **Confined, validated storage**: Confine `--claims-dir` and `--claims-root` inside the repository root and validate `claims/json/index.json` `modules` without following symlinks before pruning or checking.
-- **No partial writes**: Skip disk writes on partial or errored `--claims` runs, and fail `--claims-check` on partial runs.
+- **Claims first, edit sources only**: Edit tests under `tests/claims/` or [claims/CONTEXT.md](claims/CONTEXT.md), never generated files under `claims/`, and verify with `mise run test`.
+- **Zero extra runtime deps**: Require only Python and pytest at runtime, keep optional stdlib adapters decoupled from the root package, and keep strict typing free of inline overrides.
+- **Grounded proof, fail closed**: Compile specs and diagrams strictly from passing implemented claims, enforce placement and fixture guards even on plain pytest runs, and skip writes on partial runs.
+- **Safe and deterministic**: Scrub secrets, local paths, and hostile Unicode per worker before aggregation, neutralize active Markdown while keeping JSON plain, and emit stable, byte-identical Git diffs.
+- **Confined storage, preserve user files**: Confine reads and writes inside the repository without following symlinks, and never overwrite or prune unowned files like [claims/CONTEXT.md](claims/CONTEXT.md).
 
 ## Commands
 
-- **Full CI gate**: `mise run all` (runs `check`, `coverage`, and `build`, while CI sets `UV_NO_EDITABLE=1` to test the wheel). List tasks via `mise tasks`.
-- **Setup & format**: `mise run install` (sync locked venv and Git hooks) and `mise run format`.
-- **Checks & tests**: `mise run check`, `mise run test` (offline suite plus `--claims-check`), and `mise run coverage`.
-- **Focused runs**: `TZ=UTC uv run --locked pytest -q tests/<file>.py` or `TZ=UTC uv run --locked pytest tests/claims/<file>.py --claims-preview`.
-- **Regenerate claims**: `mise run claims` (updates committed reports under `claims/`).
-- **Release**: Qualify and publish releases via [release](.agents/skills/release/SKILL.md).
+- **Full CI gate**: `mise run all` (static checks, coverage tests, and build).
+- **Install & format**: `mise run install` and `mise run format`.
+- **Test & claims**: `mise run test` (offline suite and claims drift check) and `mise run claims` (regenerate reports).
+- **Focused test**: `TZ=UTC uv run --locked pytest -q tests/<file>.py` (add `--claims-preview` on claim tests to inspect Markdown).
+- **Pre-release**: Run `mise run all` and `mise run secure` before tagging.
 
 ## Layout
 
-- **`src/pytest_claims/`**: Plugin entry point, public API and guards, worker redaction and sanitization, Markdown and JSON renderers, confined storage, and packaged JSON Schema v2.
-- **`tests/` & `tests/claims/`**: Offline unit and `pytester` suites, fixture projects in `tests/fixtures/`, and dogfooded `@claim` specs rendered into `claims/`.
-- **`skills/pytest-claims/` & `.agents/skills/`**: Bundled external user skill ([SKILL.md](skills/pytest-claims/SKILL.md)) and repo release workflow ([release](.agents/skills/release/SKILL.md)).
-- **Docs & config**: [README.md](README.md), [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), [docs/assets/overview.svg](docs/assets/overview.svg), and `mise.toml`.
-- **Policy defaults**: Community and security policies inherit from `fmind/.github`.
+- **Living specs**: Committed specs and diagrams in [claims/README.md](claims/README.md) ([architecture](claims/diagrams/architecture.md), [views](claims/diagrams/views.md), [requirements](claims/diagrams/requirements.md)) and [claims/CONTEXT.md](claims/CONTEXT.md).
+- **Package**: Public SDK, pytest plugin entry point, optional stdlib adapters, private subpackages, and JSON Schema in `src/pytest_claims/`.
+- **Tests & skill**: Offline unit suites in `tests/`, fixture projects in `tests/fixtures/`, dogfood specs in `tests/claims/`, and consumer skill in [SKILL.md](skills/pytest-claims/SKILL.md).
+- **Config & docs**: [README.md](README.md), `pyproject.toml`, and `mise.toml` (org defaults inherit from `fmind/.github`).
 
 ## Gotchas
 
-- **Cached dynamic fixtures**: `claims_forbid_fixtures` uses public pytest hooks only, so it blocks static, transitive, autouse, and uncached dynamic setup rather than already-cached session or module dynamic fixture lookups.
+- **Cached dynamic fixtures**: Forbidden-fixture checks use public pytest hooks only, so they cannot intercept already-cached session or module dynamic lookups.

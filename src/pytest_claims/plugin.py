@@ -8,17 +8,18 @@ from typing import Any, Literal, cast
 
 import pytest
 
-from pytest_claims.fs import confine_subdir
-from pytest_claims.markers import (
+from pytest_claims._model.models import CLAIM_MARKER, DeclaredStatus
+from pytest_claims._runtime.markers import (
     PARSED_MARK_KEY,
     TODO_ITEM_KEY,
     ClaimsRootMatcher,
     extract_first_error_line,
     parse_claim_mark,
 )
-from pytest_claims.models import CLAIM_MARKER, DeclaredStatus
+from pytest_claims._storage.fs import confine_subdir
 
 type PreviewFormat = Literal["markdown", "json"]
+type DiffFormat = Literal["text", "json"]
 
 _TODO_IN_CALL_KEY: pytest.StashKey[bool] = pytest.StashKey()
 _TODO_SUBTEST_FAIL_KEY: pytest.StashKey[str] = pytest.StashKey()
@@ -143,6 +144,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Verify existing claim reports match without writing to disk.",
     )
     group.addoption(
+        "--claims-diff",
+        action="store_true",
+        default=False,
+        help="Print a semantic intent diff against committed claims without writing to disk.",
+    )
+    group.addoption(
+        "--claims-diff-json",
+        action="store_true",
+        default=False,
+        help="Print a semantic intent diff as JSON against committed claims without writing to disk.",
+    )
+    group.addoption(
         "--claims-preview",
         action="store_true",
         default=False,
@@ -198,9 +211,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, PreviewFormat | None, bool]:
+def _validate_cli_modes(
+    config: pytest.Config,
+) -> tuple[bool, bool, PreviewFormat | None, DiffFormat | None, bool]:
     raw_claims = bool(config.getoption("--claims"))
     check_only = bool(config.getoption("--claims-check"))
+    diff_text = bool(config.getoption("--claims-diff"))
+    diff_json = bool(config.getoption("--claims-diff-json"))
     preview_md = bool(config.getoption("--claims-preview"))
     preview_json = bool(config.getoption("--claims-preview-json"))
     draft = bool(config.getoption("--claims-draft"))
@@ -209,6 +226,8 @@ def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, PreviewForma
         for flag, active in (
             ("--claims", raw_claims),
             ("--claims-check", check_only),
+            ("--claims-diff", diff_text),
+            ("--claims-diff-json", diff_json),
             ("--claims-preview", preview_md),
             ("--claims-preview-json", preview_json),
         )
@@ -217,26 +236,29 @@ def _validate_cli_modes(config: pytest.Config) -> tuple[bool, bool, PreviewForma
     if len(active_modes) > 1:
         raise pytest.UsageError(f"{' and '.join(active_modes)} are mutually exclusive")
     preview_format: PreviewFormat | None = "markdown" if preview_md else ("json" if preview_json else None)
+    diff_format: DiffFormat | None = "text" if diff_text else ("json" if diff_json else None)
     if not active_modes:
         for flag in ("--claims-dir", "--claims-root"):
             if config.getoption(flag) is not None:
                 raise pytest.UsageError(
-                    f"{flag} requires --claims, --claims-check, --claims-preview, or --claims-preview-json"
+                    f"{flag} requires --claims, --claims-check, --claims-diff, --claims-diff-json, "
+                    "--claims-preview, or --claims-preview-json"
                 )
         if draft:
             raise pytest.UsageError("--claims-draft requires --claims or --claims-check")
-    elif preview_format is not None and draft:
+    elif (preview_format is not None or diff_format is not None) and draft:
         raise pytest.UsageError(f"--claims-draft cannot be combined with {active_modes[0]}")
-    return bool(active_modes), check_only, preview_format, draft
+    return bool(active_modes), check_only, preview_format, diff_format, draft
 
 
 def pytest_configure(config: pytest.Config) -> None:
     """Register the claim marker unconditionally and register optional plugins only when enabled."""
     config.addinivalue_line(
         "markers",
-        f"{CLAIM_MARKER}(title=None, *, id=None, status='implemented', reason=None, tags=()): mark a claim test.",
+        f"{CLAIM_MARKER}(title=None, *, id=None, status='implemented', reason=None, tags=(), requires=()): "
+        "mark a claim test.",
     )
-    enabled, check_only, preview_format, draft = _validate_cli_modes(config)
+    enabled, check_only, preview_format, diff_format, draft = _validate_cli_modes(config)
     raw_dir_opt = config.getoption("--claims-dir")
     raw_root_opt = config.getoption("--claims-root")
 
@@ -262,7 +284,7 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.register(lifecycle, name="pytest-claims-lifecycle")
 
     if forbid_fixtures and not config.pluginmanager.has_plugin("pytest-claims-fixture-guard"):
-        from pytest_claims.fixture_guard import (  # noqa: PLC0415 # avoid loading guard unless configured
+        from pytest_claims._runtime.fixture_guard import (  # noqa: PLC0415 # avoid loading guard unless configured
             FixtureGuardPlugin,
         )
 
@@ -275,7 +297,7 @@ def pytest_configure(config: pytest.Config) -> None:
         and claims_dir is not None
         and not config.pluginmanager.has_plugin("pytest-claims-reporter")
     ):
-        from pytest_claims.reporter import (  # noqa: PLC0415 # avoid loading reporting stack on plain pytest runs
+        from pytest_claims._runtime.reporter import (  # noqa: PLC0415 # avoid loading reporting stack on plain pytest runs
             ClaimsReporter,
             ReporterConfig,
         )
@@ -286,6 +308,7 @@ def pytest_configure(config: pytest.Config) -> None:
                 ReporterConfig(
                     check_only=check_only,
                     preview_format=preview_format,
+                    diff_format=diff_format,
                     draft=draft,
                     claims_root=claims_root,
                     claims_dir=claims_dir,

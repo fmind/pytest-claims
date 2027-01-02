@@ -1,0 +1,120 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified CLI and confined storage system context boundaries"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "accept: writes deterministic specs with --claims"
+                },
+                {
+                  "status": "passed",
+                  "title": "accept: verifies committed specs with --claims-check"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: rejects mutually exclusive CLI flags"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: pytest CLI"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "accept: writes confined Markdown and JSON reports under claims/"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: Living Specs"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "ARCH-CONTEXT",
+      "id_explicit": true,
+      "qualname": "test_system_context_boundaries",
+      "requires": [
+        "ARCH-LAYERS"
+      ],
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_architecture.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "architecture",
+        "diagrams"
+      ],
+      "title": "`pytest-claims` exposes deterministic pytest CLI and SDK boundaries backed by confined repository storage"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "text": "Verified strict 5-layer acyclic package hierarchy and adapter decoupling"
+            },
+            {
+              "key": "package_count",
+              "value": 10
+            },
+            {
+              "key": "reduced_edge_count",
+              "value": 13
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "packages: pytest-claims Package Layers"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "ARCH-LAYERS",
+      "id_explicit": true,
+      "qualname": "test_package_layer_architecture",
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_architecture.py"
+      },
+      "status": "implemented",
+      "summary": "Internal modules live under private subpackages collapsed into package nodes, optional stdlib adapters\n(`pytest_claims.packages` and `pytest_claims.httpseq`) stay decoupled from the root package, and core\nmodel, sanitization, storage, and rendering layers remain pure stdlib.",
+      "tags": [
+        "architecture",
+        "diagrams"
+      ],
+      "title": "`pytest-claims` enforces a strict 5-layer acyclic package hierarchy with scoped `pytest` imports"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Verified layered package architecture and system boundaries of `pytest-claims`.",
+  "schema_version": 4,
+  "slug": "architecture",
+  "title": "Architecture"
+}

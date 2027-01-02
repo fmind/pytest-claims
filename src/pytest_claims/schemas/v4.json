@@ -1,0 +1,568 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fmind/pytest-claims/blob/main/src/pytest_claims/schemas/v4.json",
+  "title": "pytest-claims v4 report",
+  "description": "Language-neutral schema for deterministic claims/json/index.json, claims/json/diagrams.json, and claims/json/<slug>.json reports emitted by pytest-claims (schema_version 4).",
+  "oneOf": [
+    { "$ref": "#/$defs/index_report" },
+    { "$ref": "#/$defs/module_report" },
+    { "$ref": "#/$defs/diagrams_report" }
+  ],
+  "$defs": {
+    "claim_status": {
+      "type": "string",
+      "enum": ["implemented", "todo", "skipped", "broken"]
+    },
+    "declared_status": {
+      "type": "string",
+      "enum": ["implemented", "todo", "skipped"]
+    },
+    "step_status": {
+      "type": "string",
+      "enum": ["passed", "failed", "skipped"]
+    },
+    "status_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["broken", "implemented", "skipped", "todo", "total"],
+      "properties": {
+        "broken": { "type": "integer", "minimum": 0 },
+        "implemented": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "todo": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "source_location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "line": { "type": "integer", "minimum": 1 },
+        "path": { "type": "string", "minLength": 1 }
+      }
+    },
+    "step_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "title"],
+      "properties": {
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/step_record" }
+        },
+        "status": { "$ref": "#/$defs/step_status" },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "record_entry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": {
+            "text": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "value"],
+          "properties": {
+            "key": { "type": "string", "minLength": 1 },
+            "value": {}
+          }
+        }
+      ]
+    },
+    "case_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["params", "reason", "records", "status", "steps"],
+      "properties": {
+        "case_id": { "type": "string", "minLength": 1 },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "reason": { "type": ["string", "null"] },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/record_entry" }
+        },
+        "status": { "$ref": "#/$defs/claim_status" },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/step_record" }
+        }
+      }
+    },
+    "claim_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cases",
+        "declared_status",
+        "id",
+        "id_explicit",
+        "qualname",
+        "section",
+        "source",
+        "status",
+        "summary",
+        "tags",
+        "title"
+      ],
+      "properties": {
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/case_record" }
+        },
+        "declared_status": { "$ref": "#/$defs/declared_status" },
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+        "id_explicit": { "type": "boolean" },
+        "omitted_cases": { "type": "integer", "minimum": 1 },
+        "qualname": { "type": "string", "minLength": 1 },
+        "requires": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" }
+        },
+        "section": { "type": ["string", "null"] },
+        "section_description": { "type": "string", "minLength": 1 },
+        "source": {
+          "oneOf": [
+            { "$ref": "#/$defs/source_location" },
+            { "type": "null" }
+          ]
+        },
+        "status": { "$ref": "#/$defs/claim_status" },
+        "summary": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "module_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["counts", "json", "slug", "title"],
+      "properties": {
+        "counts": { "$ref": "#/$defs/status_counts" },
+        "json": { "type": "string", "pattern": "^json/[a-z0-9]+(?:-[a-z0-9]+)*\\.json$" },
+        "markdown": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*\\.md$" },
+        "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "summary": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "open_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "id_explicit", "module_slug", "module_title", "reason", "status", "title"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+        "id_explicit": { "type": "boolean" },
+        "module_slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "module_title": { "type": "string", "minLength": 1 },
+        "reason": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["broken", "skipped", "todo"] },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tag_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["counts", "tag"],
+      "properties": {
+        "counts": { "$ref": "#/$defs/status_counts" },
+        "tag": { "type": "string", "minLength": 1 }
+      }
+    },
+    "diagram_kind": {
+      "type": "string",
+      "enum": ["boundaries", "entities", "packages", "sequences", "states"]
+    },
+    "diagram_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claims", "kinds", "slug", "title"],
+      "properties": {
+        "claims": { "type": "integer", "minimum": 0 },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/diagram_kind" }
+        },
+        "markdown": { "type": "string", "pattern": "^diagrams/[a-z0-9]+(?:-[a-z0-9]+)*\\.md$" },
+        "slug": { "type": "string", "maxLength": 64, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim_id", "module_slug"],
+      "properties": {
+        "claim_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+        "module_slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "source": { "$ref": "#/$defs/source_location" }
+      }
+    },
+    "verified_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["accept", "reject"] },
+        "label": { "type": "string", "minLength": 1 }
+      }
+    },
+    "entity_constraint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label"],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "key": { "type": "string", "enum": ["FK", "PK", "UK"] },
+        "kind": { "type": "string", "enum": ["accept", "reject"] },
+        "label": { "type": "string", "minLength": 1 }
+      }
+    },
+    "boundary_kind": {
+      "type": "string",
+      "enum": ["inbound", "outbound", "store"]
+    },
+    "boundary_fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name", "peer", "rules"],
+      "properties": {
+        "capabilities": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "kind": { "$ref": "#/$defs/boundary_kind" },
+        "name": { "type": "string", "minLength": 1 },
+        "peer": { "type": "string", "minLength": 1 },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenance" }
+        },
+        "rules": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/verified_rule" }
+        },
+        "transport": { "type": "string", "minLength": 1 }
+      }
+    },
+    "entity_attribute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type"],
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["FK", "PK", "UK"] }
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "nullable": { "type": "boolean" },
+        "type": { "type": "string", "minLength": 1 }
+      }
+    },
+    "entity_relationship": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "label", "to"],
+      "properties": {
+        "foreign_key": { "type": "boolean" },
+        "from": { "type": "string", "minLength": 1 },
+        "from_field": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "many": { "type": "boolean" },
+        "optional": { "type": "boolean" },
+        "target_field": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 },
+        "to_namespace": { "type": "string", "minLength": 1 }
+      }
+    },
+    "entity_fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attributes", "constraints", "name"],
+      "properties": {
+        "attributes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/entity_attribute" }
+        },
+        "constraints": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/entity_constraint" }
+        },
+        "description": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "namespace": { "type": "string", "minLength": 1 },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenance" }
+        },
+        "relationships": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/entity_relationship" }
+        }
+      }
+    },
+    "state_transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "trigger"],
+      "properties": {
+        "from": { "type": "string", "minLength": 1 },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenance" }
+        },
+        "rejected": { "type": "boolean" },
+        "terminal": { "type": "boolean" },
+        "to": { "type": "string", "minLength": 1 },
+        "trigger": { "type": "string", "minLength": 1 }
+      }
+    },
+    "state_fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "transitions"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "namespace": { "type": "string", "minLength": 1 },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenance" }
+        },
+        "transitions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/state_transition" }
+        },
+        "unreached_states": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "sequence_message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "kind", "label", "to"],
+      "properties": {
+        "from": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["call", "return"] },
+        "label": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "enum": ["failed"] },
+        "to": { "type": "string", "minLength": 1 }
+      }
+    },
+    "sequence_fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messages", "title"],
+      "properties": {
+        "messages": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/sequence_message" }
+        },
+        "omitted_messages": { "type": "integer", "minimum": 1 },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenance" }
+        },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "package_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer", "path"],
+      "properties": {
+        "description": { "type": "string", "minLength": 1 },
+        "layer": { "type": "integer" },
+        "layer_name": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 }
+      }
+    },
+    "package_edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to"],
+      "properties": {
+        "from": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 }
+      }
+    },
+    "packages_fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["direct_edges", "packages", "reduced_edges", "title"],
+      "properties": {
+        "allowed_edges": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/package_edge" }
+        },
+        "direct_edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/package_edge" }
+        },
+        "external_deps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/package_edge" }
+        },
+        "ignored_packages": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "layer_exceptions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/package_edge" }
+        },
+        "nested_modules": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "packages": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/package_info" }
+        },
+        "policies": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenance" }
+        },
+        "reduced_edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/package_edge" }
+        },
+        "skipped_dirs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "diagram_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kinds", "slug", "title"],
+      "properties": {
+        "boundaries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/boundary_fact" }
+        },
+        "entities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/entity_fact" }
+        },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/diagram_kind" }
+        },
+        "packages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/packages_fact" }
+        },
+        "sequences": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/sequence_fact" }
+        },
+        "slug": { "type": "string", "maxLength": 64, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "states": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/state_fact" }
+        },
+        "system": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "diagrams_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groups", "schema_version"],
+      "properties": {
+        "groups": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/diagram_group" }
+        },
+        "schema_version": { "const": 4 }
+      }
+    },
+    "index_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["counts", "markdown", "modules", "open_items", "schema_version", "tags"],
+      "properties": {
+        "counts": { "$ref": "#/$defs/status_counts" },
+        "diagrams": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/diagram_summary" }
+        },
+        "diagrams_json": { "type": "string", "const": "json/diagrams.json" },
+        "markdown": { "type": "boolean" },
+        "modules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/module_summary" }
+        },
+        "open_items": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/open_item" }
+        },
+        "requirements_markdown": { "type": "string", "const": "diagrams/requirements.md" },
+        "schema_version": { "const": 4 },
+        "tags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/tag_summary" }
+        }
+      }
+    },
+    "module_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claims", "counts", "description", "schema_version", "slug", "title"],
+      "properties": {
+        "claims": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/claim_record" }
+        },
+        "counts": { "$ref": "#/$defs/status_counts" },
+        "description": { "type": "string" },
+        "schema_version": { "const": 4 },
+        "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "title": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

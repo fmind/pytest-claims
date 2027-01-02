@@ -442,7 +442,7 @@ def test_sso() -> None:
         assert bad.ret == pytest.ExitCode.USAGE_ERROR
 
 
-def test_schema_path_returns_packaged_v3_schema() -> None:
+def test_schema_path_returns_packaged_v4_schema() -> None:
     path = schema_path()
     assert path.is_file()
     parsed = json.loads(path.read_text(encoding="utf-8"))
@@ -459,7 +459,7 @@ def test_schema_path_returns_packaged_v3_schema() -> None:
                 "claims": [],
                 "counts": {"broken": 0, "implemented": 0, "skipped": 0, "todo": 0, "total": 0},
                 "description": "",
-                "schema_version": 2,
+                "schema_version": 4,
                 "slug": "INVALID SLUG!",
                 "title": "Bad",
             }
@@ -720,7 +720,7 @@ def test_preview_item() -> None:
     as_json = pytester.runpytest("--claims-preview-json", "tests/claims/test_preview_cli.py")
     as_json.assert_outcomes(passed=1)
     assert "--- preview: json/preview-cli.json ---" in as_json.stdout.str()
-    assert '"schema_version": 2' in as_json.stdout.str()
+    assert '"schema_version": 4' in as_json.stdout.str()
     assert not (pytester.path / "claims").exists()
 
     both = pytester.runpytest("--claims-preview", "--claims-preview-json", "tests/claims/test_preview_cli.py")

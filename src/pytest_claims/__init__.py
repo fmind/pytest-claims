@@ -1,4 +1,4 @@
-"""Turn pytest acceptance specs into deterministic Markdown and JSON claim reports."""
+"""Turn pytest black-box acceptance tests into deterministic living specifications, grounded Mermaid diagrams, and JSON reports."""
 
 from __future__ import annotations
 
@@ -6,8 +6,33 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pytest_claims.api import MaskedValue, RecordValue, claim, masked, record, step
-from pytest_claims.models import SCHEMA_VERSION
+from pytest_claims._model.models import SCHEMA_VERSION
+from pytest_claims._storage.diff import ClaimDiffEntry, SemanticDiff, diff_dirs
+from pytest_claims._views.api import MaskedValue, RecordValue, claim, masked, record, step
+from pytest_claims._views.entities import (
+    KEY_PK,
+    KEY_UK,
+    Entity,
+    EntityConstraint,
+    EntityKey,
+    Relationship,
+    constrain,
+    key,
+    rel,
+)
+from pytest_claims._views.rules import Rule, accept, reject, rules
+from pytest_claims._views.views import (
+    INBOUND,
+    OUTBOUND,
+    STORE,
+    Boundary,
+    CallDone,
+    SequenceRecorder,
+    StateMachine,
+    StateObserver,
+    System,
+    sequence,
+)
 
 if TYPE_CHECKING:
     __version__: str
@@ -25,18 +50,44 @@ def __getattr__(name: str) -> str:
 
 
 def schema_path() -> Path:
-    """Return the path to the packaged Draft 2020-12 JSON Schema (`schemas/v2.json`)."""
-    return Path(__file__).resolve().parent / "schemas" / "v2.json"
+    """Return the path to the packaged Draft 2020-12 JSON Schema (`schemas/v4.json`)."""
+    return Path(__file__).resolve().parent / "schemas" / "v4.json"
 
 
 __all__ = [
+    "INBOUND",
+    "KEY_PK",
+    "KEY_UK",
+    "OUTBOUND",
     "SCHEMA_VERSION",
+    "STORE",
+    "Boundary",
+    "CallDone",
+    "ClaimDiffEntry",
+    "Entity",
+    "EntityConstraint",
+    "EntityKey",
     "MaskedValue",
     "RecordValue",
+    "Relationship",
+    "Rule",
+    "SemanticDiff",
+    "SequenceRecorder",
+    "StateMachine",
+    "StateObserver",
+    "System",
     "__version__",
+    "accept",
     "claim",
+    "constrain",
+    "diff_dirs",
+    "key",
     "masked",
     "record",
+    "reject",
+    "rel",
+    "rules",
     "schema_path",
+    "sequence",
     "step",
 ]

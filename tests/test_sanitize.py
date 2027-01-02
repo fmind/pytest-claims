@@ -11,8 +11,7 @@ from typing import override
 
 import pytest
 
-from pytest_claims.api import masked
-from pytest_claims.markdown import (
+from pytest_claims._render.markdown import (
     encode_md_link_path,
     escape_md_heading,
     escape_md_inline,
@@ -20,7 +19,7 @@ from pytest_claims.markdown import (
     format_code_span,
     sanitize_markdown_body,
 )
-from pytest_claims.redaction import (
+from pytest_claims._sanitize.redaction import (
     REDACTED_PLACEHOLDER,
     harvest_secrets,
     is_sensitive_key,
@@ -28,12 +27,12 @@ from pytest_claims.redaction import (
     scrub_secrets,
     should_mask_entry,
 )
-from pytest_claims.sanitize import (
+from pytest_claims._sanitize.sanitize import (
     normalize_parametrize_value,
     normalize_record_value,
     scrub_json_value,
 )
-from pytest_claims.text import (
+from pytest_claims._sanitize.text import (
     MAX_RAW_CAPTURE_LEN,
     PathScrubber,
     derive_claim_id,
@@ -42,6 +41,7 @@ from pytest_claims.text import (
     split_pep257_docstring,
     strip_unsafe_unicode,
 )
+from pytest_claims._views.api import masked
 
 
 @pytest.mark.parametrize(
@@ -457,7 +457,7 @@ def test_container_secret_harvesting_and_unicode_order(tmp_path: Path) -> None:
 
 
 def test_trailing_newline_rejected_in_claim_id() -> None:
-    from pytest_claims.api import claim as claim_fn
+    from pytest_claims._views.api import claim as claim_fn
 
     with pytest.raises(ValueError, match="Invalid claim id"):
         claim_fn("Bad", id="CLAIM-1\n")
@@ -716,8 +716,8 @@ def test_oversized_single_line_secret_scrubbed_across_raw_capture_truncation(tmp
 
 
 def test_render_source_label_strips_unsafe_unicode_and_newlines() -> None:
-    from pytest_claims.models import SourceLocation
-    from pytest_claims.render import _format_source_label
+    from pytest_claims._model.models import SourceLocation
+    from pytest_claims._render.render import _format_source_label
 
     dirty = SourceLocation(path="tests/claims/test_a\n\n<img src=x>\u202e.py")
     label = _format_source_label(dirty)
@@ -726,8 +726,8 @@ def test_render_source_label_strips_unsafe_unicode_and_newlines() -> None:
 
 
 def test_aggregate_build_reports_sorts_deterministically_and_rejects_duplicate_ids() -> None:
-    from pytest_claims.aggregate import NodeExecution, build_reports
-    from pytest_claims.wire import ClaimWireMeta
+    from pytest_claims._model.wire import ClaimWireMeta
+    from pytest_claims._runtime.aggregate import NodeExecution, build_reports
 
     meta_a = ClaimWireMeta.from_dict(
         {
@@ -886,8 +886,8 @@ def test_record_and_harvest_accept_general_sequences_and_reject_bytes(tmp_path: 
     assert (bad_key_ok, bad_key_val) == (False, None)
 
     # _scrub_presort_str produces exact sorted keys for frozenset members regardless of hash seed.
-    from pytest_claims.redaction import bounded_bytes_prefix
-    from pytest_claims.sanitize import _scrub_presort_str
+    from pytest_claims._sanitize.redaction import bounded_bytes_prefix
+    from pytest_claims._sanitize.sanitize import _scrub_presort_str
 
     assert _scrub_presort_str(frozenset({"alpha", "beta"}), scrubber) == "{str:alpha, str:beta}"
 
@@ -1014,7 +1014,7 @@ def test_ellipsis_suffix_quote_ascii_json_status_suffix_and_namedtuple_regressio
     # 4. Relative basetemp is ignored; cross-OS rooted POSIX paths and Windows case_insensitive match cleanly.
     from pathlib import PurePosixPath, PureWindowsPath
 
-    from pytest_claims.text import _is_absolute_any_os
+    from pytest_claims._sanitize.text import _is_absolute_any_os
 
     assert _is_absolute_any_os(PureWindowsPath("/", "tmp")) is True
     assert _is_absolute_any_os(PureWindowsPath("out")) is False
@@ -1113,7 +1113,7 @@ def test_list_continuation_neutralization_heading_escapes_unicode_casefold_and_l
 
 
 def test_markdown_link_ref_def_smuggling_redos_tiebreak_and_secret_bounds(tmp_path: Path) -> None:
-    from pytest_claims.redaction import MAX_SECRET_HARVEST_NODES, record_secret
+    from pytest_claims._sanitize.redaction import MAX_SECRET_HARVEST_NODES, record_secret
 
     scrubber = PathScrubber(rootpath=tmp_path)
 
@@ -1140,8 +1140,8 @@ def test_markdown_link_ref_def_smuggling_redos_tiebreak_and_secret_bounds(tmp_pa
     assert scrub_secrets("aaaa1111bbbb", {"aaaa1111", "1111bbbb"}) == "aaaa***"
 
     # record_secret, harvest_secrets, collect_case_name_secrets, and _scrub_presort_str bound containers at MAX_RECORD_DEPTH.
-    from pytest_claims.redaction import CaseNameSecretCtx, collect_case_name_secrets
-    from pytest_claims.sanitize import _scrub_presort_str
+    from pytest_claims._sanitize.redaction import CaseNameSecretCtx, collect_case_name_secrets
+    from pytest_claims._sanitize.sanitize import _scrub_presort_str
 
     lazy_sink: set[str] = set()
     deep_lazy: object = [[[[[[range(10**9)]]]]]]
@@ -1177,7 +1177,7 @@ def test_markdown_link_ref_def_smuggling_redos_tiebreak_and_secret_bounds(tmp_pa
     assert scrub_secrets("." * 4096 + "901234", {"........X901234"}) == "***"
 
     # Case-name secret harvesting and scrubbing bound oversized inputs to MAX_RAW_CAPTURE_LEN.
-    from pytest_claims.worker import _scrub_case_name
+    from pytest_claims._runtime.worker import _scrub_case_name
 
     huge_secret = "S" * 200_000 + "TAIL-SHOULD-NOT-LEAK"
     bounded_ctx = CaseNameSecretCtx(set(), set(), [MAX_SECRET_HARVEST_NODES])

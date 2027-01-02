@@ -36,6 +36,9 @@
       "id": "RPT-CONFIG",
       "id_explicit": true,
       "qualname": "test_pyproject_configuration_and_source_lines",
+      "requires": [
+        "RPT-PAIRED"
+      ],
       "section": null,
       "source": {
         "path": "tests/claims/test_reporting.py"
@@ -55,11 +58,57 @@
           "reason": null,
           "records": [
             {
+              "key": "diff_modes",
+              "value": [
+                "text",
+                "json"
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate baseline claims and confirm clean --claims-diff"
+            },
+            {
+              "status": "passed",
+              "title": "Verify added, removed, and status-changed claims across text and JSON diffs without modifying disk"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-DIFF",
+      "id_explicit": true,
+      "qualname": "test_semantic_diff_reports_intent_deltas_offline",
+      "requires": [
+        "RPT-PAIRED"
+      ],
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_reporting.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "`--claims-diff` and `--claims-diff-json` report added, removed, and status-changed claims without writing"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
               "text": "Verified paired Markdown, JSON, and read-only drift detection"
             },
             {
               "key": "schema_version",
-              "value": 2
+              "value": 4
             }
           ],
           "status": "implemented",
@@ -79,6 +128,10 @@
       "id": "RPT-PAIRED",
       "id_explicit": true,
       "qualname": "test_paired_markdown_and_json_generation",
+      "requires": [
+        "LIFE-STATES",
+        "PRIV-REDACT"
+      ],
       "section": null,
       "source": {
         "path": "tests/claims/test_reporting.py"
@@ -134,6 +187,9 @@
       "id": "RPT-PREVIEW",
       "id_explicit": true,
       "qualname": "test_marker_selection_preview_and_markdown_toggle",
+      "requires": [
+        "RPT-PAIRED"
+      ],
       "section": null,
       "source": {
         "path": "tests/claims/test_reporting.py"
@@ -178,6 +234,10 @@
       "id": "RPT-PRUNE",
       "id_explicit": true,
       "qualname": "test_stale_module_pruning_preserves_unowned_files",
+      "requires": [
+        "RPT-PAIRED",
+        "SEC-CONFINE"
+      ],
       "section": null,
       "source": {
         "path": "tests/claims/test_reporting.py"
@@ -189,6 +249,49 @@
         "storage"
       ],
       "title": "Regenerating reports prunes removed modules while leaving hand-written files untouched"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "diagrams",
+              "value": [
+                "diagrams/requirements.md",
+                "api.md#dependencies"
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate claims and verify requirements.md and per-module Dependencies diagram"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-REQUIRES",
+      "id_explicit": true,
+      "qualname": "test_requires_dag_and_requirements_diagrams",
+      "requires": [
+        "LIFE-STATES",
+        "RPT-PAIRED"
+      ],
+      "section": null,
+      "source": {
+        "path": "tests/claims/test_reporting.py"
+      },
+      "status": "implemented",
+      "summary": "",
+      "tags": [
+        "diagrams",
+        "reporting"
+      ],
+      "title": "`@claim(requires=...)` validates acyclic prerequisites and emits `diagrams/requirements.md` and module zoom diagrams"
     },
     {
       "cases": [
@@ -225,6 +328,9 @@
       "id": "RPT-DETERM",
       "id_explicit": true,
       "qualname": "TestDeterminism.test_deterministic_outputs",
+      "requires": [
+        "RPT-PAIRED"
+      ],
       "section": "Determinism & Parallel Runs",
       "section_description": "Verify byte-identical output across execution orders and xdist workers.",
       "source": {
@@ -241,13 +347,13 @@
   ],
   "counts": {
     "broken": 0,
-    "implemented": 5,
+    "implemented": 7,
     "skipped": 0,
     "todo": 0,
-    "total": 5
+    "total": 7
   },
   "description": "Deterministic Markdown and JSON claim generation across layouts, seeds, and workers.",
-  "schema_version": 2,
+  "schema_version": 4,
   "slug": "reporting",
   "title": "Reporting"
 }

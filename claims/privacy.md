@@ -13,6 +13,17 @@ Eager secret redaction, path scrubbing, and hostile Unicode sanitization.
 | [implemented] | [PRIV-REDACT](#priv-redact-secrets-local-filesystem-paths-html-comments-and-invisible-unicode-never-leak-into-reports-or-user_properties)    | Secrets, local filesystem paths, HTML comments, and invisible Unicode never leak into reports or `user_properties` | [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) |
 | [implemented] | [PRIV-TRANSIENT](#priv-transient-runtime-secrets-scrub-multiline-assertion-errors-sibling-params-top-level-keys-and-values-past-record-caps) | Runtime secrets scrub multiline assertion errors, sibling params, top-level keys, and values past record caps      | [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Privacy Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  PRIV_REDACT["PRIV-REDACT"]
+  PRIV_TRANSIENT["PRIV-TRANSIENT"]
+  PRIV_TRANSIENT --> PRIV_REDACT
+```
+
 ## PRIV-REDACT: Secrets, local filesystem paths, HTML comments, and invisible Unicode never leak into reports or `user_properties`
 
 Redaction runs eagerly on test workers while preserving readable placeholders and non-secret AI metrics.
@@ -41,4 +52,4 @@ Records:
 - `multiline_pem_scrubbed`: `true`
 - `past_cap_harvested`: `true`
 
-Status: [implemented] | Source: [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) | Tags: `privacy` `security`
+Status: [implemented] | Source: [`tests/claims/test_privacy.py`](../tests/claims/test_privacy.py) | Requires: [PRIV-REDACT](#priv-redact-secrets-local-filesystem-paths-html-comments-and-invisible-unicode-never-leak-into-reports-or-user_properties) | Tags: `privacy` `security`

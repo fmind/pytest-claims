@@ -1,4 +1,4 @@
-"""Unit and contract tests for `pytest_claims.storage` confinement/validation and `pytest_claims.api` bounds."""
+"""Unit and contract tests for `pytest_claims._storage.storage` confinement/validation and `pytest_claims._views.api` bounds."""
 
 from __future__ import annotations
 
@@ -8,20 +8,12 @@ from typing import Any, cast
 
 import pytest
 
-from pytest_claims.api import (
-    MAX_RECORDS_PER_CASE,
-    MAX_STEP_DEPTH,
-    MAX_STEPS_PER_CASE,
-    bind_collector,
-    claim,
-    record,
-    reset_collector,
-    step,
-)
-from pytest_claims.collector import CallCollector
-from pytest_claims.fs import confine_subdir
-from pytest_claims.models import SCHEMA_VERSION
-from pytest_claims.storage import (
+from pytest_claims._model.models import SCHEMA_VERSION
+from pytest_claims._model.wire import ClaimWireMeta, PhasePayload
+from pytest_claims._runtime.collector import CallCollector
+from pytest_claims._sanitize.text import TRUNCATION_MARKER, PathScrubber
+from pytest_claims._storage.fs import confine_subdir
+from pytest_claims._storage.storage import (
     INDEX_JSON_REL,
     INDEX_MD_REL,
     MAX_INDEX_JSON_BYTES,
@@ -31,8 +23,16 @@ from pytest_claims.storage import (
     read_owned_files,
     write_claims_dir,
 )
-from pytest_claims.text import TRUNCATION_MARKER, PathScrubber
-from pytest_claims.wire import ClaimWireMeta, PhasePayload
+from pytest_claims._views.api import (
+    MAX_RECORDS_PER_CASE,
+    MAX_STEP_DEPTH,
+    MAX_STEPS_PER_CASE,
+    bind_collector,
+    claim,
+    record,
+    reset_collector,
+    step,
+)
 
 
 def _valid_index_json(modules: list[dict[str, object]], *, markdown: bool = True) -> str:
@@ -495,7 +495,7 @@ def test_api_claim_validation_and_collector_step_record_caps(tmp_path: Path) -> 
 def test_storage_dir_fd_pinning_resists_subdir_symlink_swap(tmp_path: Path) -> None:
     import sys
 
-    from pytest_claims import fs
+    from pytest_claims._storage import fs
 
     if sys.platform == "linux":
         assert fs.SUPPORTS_DIR_FD is True
@@ -531,7 +531,7 @@ def test_storage_dir_fd_pinning_resists_subdir_symlink_swap(tmp_path: Path) -> N
 
 
 def test_storage_path_fallback_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from pytest_claims import fs
+    from pytest_claims._storage import fs
 
     monkeypatch.setattr(fs, "SUPPORTS_DIR_FD", False)
     root = tmp_path / "repo"
@@ -562,7 +562,7 @@ def test_read_owned_files_rejects_symlink_dir_and_windows_junctions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pytest_claims import fs
+    from pytest_claims._storage import fs
 
     outside = tmp_path / "outside_claims"
     (outside / "json").mkdir(parents=True)
@@ -604,8 +604,8 @@ def test_read_owned_files_rejects_symlink_dir_and_windows_junctions(
 def test_nested_claims_dir_open_confined_dir_and_worker_path_guards(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
-    from pytest_claims import fs
-    from pytest_claims.worker import _coerce_path_value, extract_cached_tmp_path
+    from pytest_claims._runtime.worker import _coerce_path_value, extract_cached_tmp_path
+    from pytest_claims._storage import fs
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -649,6 +649,7 @@ def test_wire_meta_and_phase_payload_round_trip_and_validation() -> None:
         "module_title": "Mod",
         "params": [["mode", "fast"]],
         "qualname": "test_wire",
+        "requires": [],
         "section": None,
         "section_description": "",
         "slug": "mod",
@@ -675,7 +676,7 @@ def test_dir_handle_leaf_guards_windows_toctou_parent_context_and_eager_claim_va
     import os
     from types import SimpleNamespace
 
-    from pytest_claims import fs
+    from pytest_claims._storage import fs
 
     claims_dir = tmp_path / "claims"
     claims_dir.mkdir()
